@@ -225,17 +225,29 @@ def cmd_status(args):
 
 def harness(url, branch=""):
     """A harness in the cache, cloned or brought up to date: its default branch, or the job's harness
-    branch, in a folder of its own."""
-    p = {"harness": url}
+    branch, in a folder of its own. Nodes starting at once share the cache (a cluster's home): one at a
+    time updates it, under a lock, and a node that cannot update it uses it as it is."""
+    import fcntl
+    import time
     name = url.rstrip("/").rsplit("/", 1)[1]
     d = os.path.join(CACHE, name + (f"@{re.sub(r'[^A-Za-z0-9._-]', '_', branch)}" if branch else ""))
+    os.makedirs(CACHE, exist_ok=True)
+    with open(d + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        for attempt in range(3):
+            if os.path.isdir(os.path.join(d, ".git")):
+                ok = subprocess.run(["git", "-C", d, "fetch", "-q", "origin"]).returncode == 0 and \
+                    subprocess.run(["git", "-C", d, "reset", "-q", "--hard", f"origin/{branch}" if branch else "@{u}"]).returncode == 0
+            else:
+                shutil.rmtree(d, ignore_errors=True)
+                ok = subprocess.run(["git", "clone", "-q", *(["--branch", branch] if branch else []), url, d]).returncode == 0
+            if ok:
+                return d
+            time.sleep(10 * (attempt + 1))
     if os.path.isdir(os.path.join(d, ".git")):
-        subprocess.run(["git", "-C", d, "fetch", "-q", "origin"], check=True)
-        subprocess.run(["git", "-C", d, "reset", "-q", "--hard", f"origin/{branch}" if branch else "@{u}"], check=True)
-    else:
-        os.makedirs(CACHE, exist_ok=True)
-        subprocess.run(["git", "clone", "-q", *(["--branch", branch] if branch else []), p["harness"], d], check=True)
-    return d
+        print(f"madbench: {d} could not be brought up to date; running it as it is")
+        return d
+    die(f"the harness {url} could not be cloned")
 
 
 def pidfile(job):
