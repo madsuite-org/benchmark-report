@@ -6,7 +6,8 @@
                                                         number, a branch or a commit; --local=PATH for a checkout
                                                         of your own. Options: --devices=cpu|cuda, --sets=a,b,
                                                         --instances=a,b|@FILE, --config=NAME, --label=TEXT;
-                                                        for MadNLP also --options=name=value,... and --subset=TERMS
+                                                        for MadNLP also --options=name=value,... and --subset=TERMS;
+                                                        --harness=BRANCH runs the job on a branch of the harness
     madbench jobs [PACKAGE] [--all]                     the jobs (running and waiting; --all for every one)
     madbench status JOB                                 a job and its nodes
     madbench up JOB [-d] [--checkout=PATH]              run a node of the job on this machine (-d: in the background)
@@ -144,7 +145,7 @@ def cmd_packages(args):
 
 
 def cmd_new(args):
-    o, pos = opts(args, {"note", "devices", "sets", "instances", "config", "label", "local", "options", "subset"})
+    o, pos = opts(args, {"note", "devices", "sets", "instances", "config", "label", "local", "options", "subset", "harness"})
     if not pos:
         die("give the package: madbench new PACKAGE [REF] --note=TEXT (madbench packages lists them)")
     package, ref = pos[0], (pos[1] if len(pos) > 1 else "main")
@@ -170,7 +171,7 @@ def cmd_new(args):
         body["commit"] = ref
     else:
         body["branch"] = ref
-    for k in ("sets", "config", "label", "options", "subset"):
+    for k in ("sets", "config", "label", "options", "subset", "harness"):
         if o.get(k):
             body[k] = o[k]
     if o.get("instances"):
@@ -222,15 +223,18 @@ def cmd_status(args):
         print(f"  node {k} on {v.get('host', '?')}: {v.get('state', '')}, last heard {v.get('quiet', '?')} s ago")
 
 
-def harness(package):
-    """The package's harness in the cache, cloned or brought up to date."""
+def harness(package, branch=""):
+    """The package's harness in the cache, cloned or brought up to date: its default branch, or the
+    job's harness branch, in a folder of its own."""
     p = packages()[package]
-    d = os.path.join(CACHE, p["harness"].rstrip("/").rsplit("/", 1)[1])
+    name = p["harness"].rstrip("/").rsplit("/", 1)[1]
+    d = os.path.join(CACHE, name + (f"@{re.sub(r'[^A-Za-z0-9._-]', '_', branch)}" if branch else ""))
     if os.path.isdir(os.path.join(d, ".git")):
-        subprocess.run(["git", "-C", d, "pull", "-q", "--ff-only"], check=True)
+        subprocess.run(["git", "-C", d, "fetch", "-q", "origin"], check=True)
+        subprocess.run(["git", "-C", d, "reset", "-q", "--hard", f"origin/{branch}" if branch else "@{u}"], check=True)
     else:
         os.makedirs(CACHE, exist_ok=True)
-        subprocess.run(["git", "clone", "-q", p["harness"], d], check=True)
+        subprocess.run(["git", "clone", "-q", *(["--branch", branch] if branch else []), p["harness"], d], check=True)
     return d
 
 
@@ -271,7 +275,7 @@ def cmd_up(args):
     package = spec.get("project") or "madnlp"
     if o.get("slurm"):
         return submit(job, int(o["slurm"]), o.get("sbatch") or settings().get("sbatch", ""), [a for a in args[1:] if not a.startswith(("--slurm", "--sbatch"))])
-    d = harness(package)
+    d = harness(package, spec.get("harness") or "")
     host = socket.gethostname().split(".")[0]
     work = os.environ.get("MADBENCH_WORK") or os.path.join(o.get("work") or os.path.join(CACHE, "work"), f"job{job}-{host}")
     cmd = [os.path.join(d, "runner", "publish.sh"), "run", f"--job-file={job_file(job)}", f"--work={work}",
