@@ -80,7 +80,7 @@ def die(msg, code=2):
 def token():
     t = os.environ.get("BENCHMARK_TOKEN", "")
     if not t and shutil.which("gh"):
-        t = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True).stdout.strip()
+        t = subprocess.run(["gh", "auth", "token"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True).stdout.strip()
     return t or die("no GitHub token: set BENCHMARK_TOKEN, or sign in with `gh auth login`")
 
 
@@ -135,7 +135,7 @@ def local_changes(path):
     """The hash of a checkout's uncommitted changes, as runner/publish.sh computes it ("" without any)."""
     script = ('d=$(cd "$1" && { git diff HEAD --binary; git ls-files --others --exclude-standard -z | xargs -0 -r sha1sum; } 2>/dev/null); '
               '[ -z "$d" ] || sha1sum <<< "$d" | cut -c1-40')
-    return subprocess.run(["bash", "-c", script, "_", path], capture_output=True, text=True).stdout.strip()
+    return subprocess.run(["bash", "-c", script, "_", path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True).stdout.strip()
 
 
 def cmd_packages(args):
@@ -158,10 +158,10 @@ def cmd_new(args):
         body["project"] = package
     if o.get("local"):
         path = os.path.abspath(o["local"])
-        sha = subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        sha = subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True).stdout.strip()
         if not re.fullmatch(r"[0-9a-f]{40}", sha):
             die(f"{path} is not a git checkout")
-        name = subprocess.run(["git", "-C", path, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True).stdout.strip()
+        name = subprocess.run(["git", "-C", path, "rev-parse", "--abbrev-ref", "HEAD"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True).stdout.strip()
         body["local"] = {"commit": sha, "changes": local_changes(path), "name": re.sub(r"[^A-Za-z0-9._/+-]", "-", name)[:60]}
     elif ref in ("main", "master"):
         body["master"] = True
@@ -201,7 +201,7 @@ def cmd_jobs(args):
 
 def have_token():
     return bool(os.environ.get("BENCHMARK_TOKEN")) or (shutil.which("gh") is not None and
-           subprocess.run(["gh", "auth", "token"], capture_output=True).returncode == 0)
+           subprocess.run(["gh", "auth", "token"], stdout=subprocess.PIPE, stderr=subprocess.PIPE).returncode == 0)
 
 
 def cmd_status(args):
@@ -327,7 +327,7 @@ def submit(job, n, sbatch_args, extra):
                               extra=" ".join(shlex.quote(a) for a in extra if a != "-d")))
     ids = []
     for _ in range(n):
-        r = subprocess.run(["sbatch", "--parsable", f"--comment=madbench-job-{job}", *shlex.split(sbatch_args), script], capture_output=True, text=True)
+        r = subprocess.run(["sbatch", "--parsable", f"--comment=madbench-job-{job}", *shlex.split(sbatch_args), script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
         if r.returncode:
             die(f"sbatch failed: {r.stderr.strip()}")
         ids.append(r.stdout.strip().split(";")[0])
@@ -342,7 +342,7 @@ GENERATIONS = 5
 
 def time_left():
     """Seconds this batch job has left, or 0."""
-    out = subprocess.run(["squeue", "-h", "-j", os.environ["SLURM_JOB_ID"], "-o", "%L"], capture_output=True, text=True).stdout.strip()
+    out = subprocess.run(["squeue", "-h", "-j", os.environ["SLURM_JOB_ID"], "-o", "%L"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True).stdout.strip()
     days, _, hms = out.rpartition("-")
     try:
         parts = [int(x) for x in hms.split(":")]
@@ -380,7 +380,7 @@ def replace(job, rc, work):
         env["MADBENCH_WORK"] = work         # the same node: it carries on with what this one has
         cmd = ["sbatch", "--parsable", f"--comment=madbench-job-{job}", *args, f"--dependency=afterany:{os.environ['SLURM_JOB_ID']}", "--export=ALL", script]
         print(f"madbench: node ended ({rc}); replaced as the same node (replacement {generation + 1} of {GENERATIONS})")
-    r = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    r = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     if r.returncode == 0:
         with open(slurmfile(job), "a") as f:
             f.write(r.stdout.strip().split(";")[0] + "\n")

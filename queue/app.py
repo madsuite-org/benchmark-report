@@ -2624,7 +2624,7 @@ def install_card(cfg):
             f'madbench up 264                                     # a node of it here (-d: in the background)\n'
             f'madbench up 264 --slurm=4 --sbatch="--partition=... --gres=gpu:1 --time=06:00:00"\n'
             f'madbench status 264 / madbench down 264 / madbench report madipm "title" 264 265</pre>'
-            f'<p class="m">It needs Python 3; a node also needs julia, git, curl and tar. <code>madbench help</code> lists every command.</p>')
+            f'<p class="m">It needs Python 3.6 or later; a node also needs julia, git, curl and tar. <code>madbench help</code> lists every command.</p>')
 
 
 def run_script(cfg):
