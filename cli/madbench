@@ -223,11 +223,11 @@ def cmd_status(args):
         print(f"  node {k} on {v.get('host', '?')}: {v.get('state', '')}, last heard {v.get('quiet', '?')} s ago")
 
 
-def harness(package, branch=""):
-    """The package's harness in the cache, cloned or brought up to date: its default branch, or the
-    job's harness branch, in a folder of its own."""
-    p = packages()[package]
-    name = p["harness"].rstrip("/").rsplit("/", 1)[1]
+def harness(url, branch=""):
+    """A harness in the cache, cloned or brought up to date: its default branch, or the job's harness
+    branch, in a folder of its own."""
+    p = {"harness": url}
+    name = url.rstrip("/").rsplit("/", 1)[1]
     d = os.path.join(CACHE, name + (f"@{re.sub(r'[^A-Za-z0-9._-]', '_', branch)}" if branch else ""))
     if os.path.isdir(os.path.join(d, ".git")):
         subprocess.run(["git", "-C", d, "fetch", "-q", "origin"], check=True)
@@ -275,7 +275,9 @@ def cmd_up(args):
     package = spec.get("project") or "madnlp"
     if o.get("slurm"):
         return submit(job, int(o["slurm"]), o.get("sbatch") or settings().get("sbatch", ""), [a for a in args[1:] if not a.startswith(("--slurm", "--sbatch"))])
-    d = harness(package, spec.get("harness") or "")
+    # the job's spec names its harness (read with the job's own token: a node needs no GitHub token)
+    url = spec.get("harness_url") or packages()[package]["harness"]
+    d = harness(url, spec.get("harness") or "")
     host = socket.gethostname().split(".")[0]
     work = os.environ.get("MADBENCH_WORK") or os.path.join(o.get("work") or os.path.join(CACHE, "work"), f"job{job}-{host}")
     cmd = [os.path.join(d, "runner", "publish.sh"), "run", f"--job-file={job_file(job)}", f"--work={work}",

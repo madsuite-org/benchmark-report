@@ -1182,6 +1182,7 @@ class TestServer(Base):
         self.assertTrue(app.folder(j).startswith("ipm-x"))
         spec = json.loads(self.request("GET", f"/queue/api/jobs/{job['id']}/spec", headers={"Authorization": "Bearer " + job["token"]})[2])
         self.assertEqual((spec["repository"], spec["sets"], spec["config"]), ("madsuite-org/MadIPM.jl", "netlib,mm,miplib", "default,highs"))
+        self.assertEqual(spec["harness_url"], "https://github.com/madsuite-org/MadIPMBenchmark.jl")   # a node needs only the job file
         head = "case,status,iters,nvar,ncon,nnzj,nnzh,obj,primal_feas,dual_feas,t_total\n"
         meta = 'device = "cpu"\nhost = "n1"\ncpu_model = "EPYC"\n'
         body = self.make_tar({"C/netlib_default.csv": head + "AFIRO,1,7,32,27,83,0,-464.75,1e-9,1e-9,0.002\nBLEND,1,11,83,74,491,0,-30.81,1e-9,1e-9,0.009\n",

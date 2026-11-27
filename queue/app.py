@@ -2801,6 +2801,8 @@ def handler(cfg, q):
             if what == "spec":
                 # what a node runs: everything about the job is the server's, set when it was created
                 return reply(200, {"id": j["id"], "sha": j["sha"], "repository": repo_of(cfg, j), "state": j["state"], "project": j.get("project", "madnlp"),
+                                   # the harness its nodes run, so that a node needs only the job file (madbench up)
+                                   "harness_url": side_of(j).harness if is_side(j) else "https://github.com/madsuite-org/MadNLPBenchmark.jl",
                                    **({"local": "true", "changes": j.get("changes", "")} if j.get("local") else {}),
                                    **({"pull": str(j["pr"])} if j.get("pr") else {}),
                                    "sets": j.get("sets", side_of(j).sets if is_side(j) else "acopf,cops,mittelmann,cutest"), "only": ",".join(j.get("only", [])), **settings_of(j),
