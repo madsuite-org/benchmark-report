@@ -103,10 +103,19 @@ function device_walls(root, wall)
     return Dict(d => min(get(stated, d, Inf), wall, d == "cpu" ? CPU_WALL : GPU_WALL) for d in DEVICES)
 end
 device_wall(device, walls) = walls[device]
+# A run that asked for another limit among its options (`max_wall_time=7200`) is held to that limit
+# instead: it was run with it on purpose (Sungho, 2026-11-28)
+function option_wall(options::AbstractString)
+    m = match(r"(?:^|,)\s*max_wall_time\s*=\s*([0-9][0-9.eE+-]*)\s*(?:,|$)", options)
+    limit = m === nothing ? nothing : tryparse(Float64, m[1])
+    return limit !== nothing && isfinite(limit) && limit > 0 ? limit : nothing
+end
+side_wall(side, cand, base, walls) =
+    something(option_wall(get((side.base ? base : cand).options, side.key, "")), device_wall(side_device(side), walls))
 capped(rows, wall) = Dict{String, Any}(c => r.t_total > wall ? merge(r, (; status = MAXIMUM_WALLTIME_EXCEEDED, t_total = wall)) : r for (c, r) in rows)
 # each solver held to the limit of its own device (Ipopt to the host's)
 side_device(side) = side.key[2] == "ipopt" ? "cpu" : side.key[1]
-page_rows(side, cand, base, set, device, wall) = capped(side_rows(side, cand, base, set), device_wall(side_device(side), wall))
+page_rows(side, cand, base, set, device, wall) = capped(side_rows(side, cand, base, set), side_wall(side, cand, base, wall))
 
 # What a performance profile compares, each on its own.
 # Each with the count it reads, if any: a solver that never records it (Ipopt counts no
@@ -341,7 +350,7 @@ function summary_table(io, blocks, sides, cand, base, wall)
             println(io, "</tr>")
             continue
         end
-        means = Dict(l => sgm([score_time(here[l][c], device_wall(side_device(side_of[l]), wall)) for c in cases]) + 10 for l in have)
+        means = Dict(l => sgm([score_time(here[l][c], side_wall(side_of[l], cand, base, wall)) for c in cases]) + 10 for l in have)
         # Ipopt is the reference where it has run, else the best solver
         ref = findfirst(l -> is_reference(side_of[l]), have)
         scale = ref === nothing ? minimum(values(means)) : means[have[ref]]

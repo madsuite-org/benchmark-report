@@ -82,6 +82,31 @@ end
     end
 end
 
+@testset "a run that asked for a longer limit is held to it" begin
+    @test BenchmarkReport.option_wall("linear_solver=CHOLMODSolver,max_wall_time=7200,preset=ShiftedPreset") == 7200.0
+    @test BenchmarkReport.option_wall("max_wall_time=1.8e3") == 1800.0
+    @test BenchmarkReport.option_wall("preset=ShiftedPreset") === nothing
+    @test BenchmarkReport.option_wall("max_wall_time=-1") === nothing
+    for (options, failed) in (("max_wall_time=7200", 0), ("preset=ShiftedPreset", 1))
+        mktempdir() do root
+            results, site = mkpath(joinpath(root, "results")), joinpath(root, "site")
+            hostile_results(results)
+            machine = joinpath(results, "machine")
+            lines = readlines(joinpath(machine, "smoke_default.csv"))
+            row = split(lines[2], ",")
+            row[findfirst(==("t_total"), split(lines[1], ","))] = "900"
+            write(joinpath(machine, "smoke_default.csv"), lines[1] * "\n" * join(row, ",") * "\n")
+            meta = read(joinpath(machine, "smoke_default.csv.meta.toml"), String)
+            write(joinpath(machine, "smoke_default.csv.meta.toml"), meta * "custom_options = \"$options\"\n")
+            write_report(site, results; wall = 7200.0, finished = true)
+            page = read(joinpath(site, "smoke.html"), String)
+            @test occursin("<td", page)
+            # the 900 s solve: past the benchmark's 600 s, within the 7200 s the run asked for
+            @test count("<td class=\"l fail\"", page) == failed
+        end
+    end
+end
+
 @testset "a solve past its run's limit counts as stopped there" begin
     mktempdir() do root
         results, site = mkpath(joinpath(root, "results")), joinpath(root, "site")
