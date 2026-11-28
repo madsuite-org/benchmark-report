@@ -27,8 +27,10 @@ activate() {
   # changed, and never during a job (benchmark-queue-restart applies it when no job is running)
   git -C "$C" diff --quiet "$before" "$1" -- queue || touch "$B/deploy/queue-restart-pending"
 }
+# the new code rebuilds every report page before it reports complete, which grows with the runs kept:
+# wait up to 20 min (5 min was too short on 2026-11-27, with the day's many runs)
 ready() {
-  for _ in $(seq 1 60); do
+  for _ in $(seq 1 240); do
     python3 - "$SITE/version.json" "$1" <<'P' && [ "$(curl -s -m 10 -o /dev/null -w '%{http_code}' --resolve benchmark.madsuite.org:443:127.0.0.1 https://benchmark.madsuite.org/madnlp/)" = 200 ] && return 0
 import json, sys
 try:
