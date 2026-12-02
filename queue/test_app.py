@@ -935,6 +935,7 @@ class TestServer(Base):
         self.assertEqual(retry("a")[1], {"cancel": False})                          # not to the node it failed on
         self.assertEqual(retry("b")[1], {"cancel": False, "set": "acopf", "case": "q", "configs": ["default"]})
         self.assertEqual(retry("c")[1], {"cancel": False})                          # b holds the retry
+        self.assertEqual(retry("b")[1], {"cancel": False})                          # nor again to b before its row arrives (job 412)
         send("b", {"L40S/acopf_default.csv": head + "y,1,12\nq,1,40\n"}, host="n2")
         self.assertNotIn("q,", open(os.path.join(root, "H200", "acopf_default.csv")).read())   # the failure is replaced
         self.assertIn("q,1,40", open(os.path.join(root, "L40S", "acopf_default.csv")).read())

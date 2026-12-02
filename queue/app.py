@@ -366,6 +366,15 @@ class Queue:
             holder = claims.get(key)
             if holder and holder != node and self.alive(j, holder):
                 return False
+            if again:
+                # a node asks for a retry when done with the last one, and its row for it reaches the
+                # site only with its next upload: until then (at most RETRY_LEASE), the instance it
+                # was given is not given again, to it or another node (job 412: one node solved the
+                # same instances hundreds of times in four minutes)
+                given = self.__dict__.setdefault("retry_given", {})
+                if time.time() - given.get((j["id"], key), 0) < self.RETRY_LEASE:
+                    return False
+                given[(j["id"], key)] = time.time()
             claims[key] = node
             if not again and j.get("external") and j.setdefault("claimed", {}).get(key) != node:
                 # kept with the job, so that an instance its node never finished is known after a
@@ -375,6 +384,7 @@ class Queue:
             return True
 
     STARTED = time.time()
+    RETRY_LEASE = 900
 
     def quiet(self, j, node):
         """Seconds since `node` of `j` was last heard from, by this process or as saved."""
@@ -1231,6 +1241,7 @@ def note_failures(cfg, q, j, node, target, r, lines):
             retrying = q.__dict__.get("retrying", {}).get(j["id"], {})
             if retrying.get(f"{device}/{r[2]}/{f[0]}") == node:
                 retrying.pop(f"{device}/{r[2]}/{f[0]}")
+                q.__dict__.get("retry_given", {}).pop((j["id"], f"{device}/{r[2]}/{f[0]}"), None)
         else:
             fixed.add(f[0])
     j["requeue"] = sorted(requeued)
@@ -1372,8 +1383,10 @@ def requeue(cfg, q, j, keys):
         for k in keys:
             tries.pop(k, None)
         retrying = q.__dict__.get("retrying", {}).get(j["id"], {})
+        given = q.__dict__.get("retry_given", {})
         for k in keys:
             retrying.pop(k.rsplit("/", 1)[0], None)
+            given.pop((j["id"], k.rsplit("/", 1)[0]), None)
         q.save()
     return len(keys)
 
