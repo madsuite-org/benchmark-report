@@ -76,10 +76,13 @@ function report_sides(cand, base; own = "current")
     cmp(key) = match(r"^cmp:(.*):([^:]*)$", key[2])
     label(key, name) = key[2] == "ipopt" ? "Ipopt" : cmp(key) !== nothing ? cmp(key)[1] : name * suffix(key)
     keys_of(rs) = rs === nothing ? [] : sort!(unique!([(k[1], k[3]) for k in keys(rs.rows)]); by = k -> (k[1] != "cpu", k))
-    sides = [(label(k, "master"), k, true) for k in keys_of(base) if k[2] != "ipopt"]
+    # the runs beside a report in the order it gives them (Sungho, 2026-12-02), each with its devices
+    given(k) = (c = cmp(k); c === nothing ? 0 : something(findfirst(==(c[1]), COLUMN_ORDER), length(COLUMN_ORDER) + 1))
+    sides = [(label(k, "master"), k, true) for k in sort(keys_of(base); by = k -> (given(k), k[1] != "cpu", k)) if k[2] != "ipopt"]
     # a report names its first run's column itself, without the configuration's name
     append!(sides, [(own == "current" ? label(k, own) : k[2] == "ipopt" ? "Ipopt" : own, k, false) for k in keys_of(cand)])
-    sort!(sides; by = s -> s[2][2] != "ipopt")
+    # Ipopt first, then a report's own run before the runs beside it
+    sort!(sides; by = s -> (s[2][2] != "ipopt", startswith(s[2][2], "cmp:")))
     # every line its own color, in order: a plot shows every solver of every device, so a run's
     # host and GPU lines, which share its name, must not share a color
     drawn = [(l, k) for (l, k, _) in sides if l != "Ipopt"]
@@ -337,8 +340,8 @@ function summary_table(io, blocks, sides, cand, base, wall)
     # a group of columns per solver: Ipopt, the base, current
     labels = unique!([s.label for (set, device) in blocks for s in on_device(sides, device) if !isempty(side_rows(s, cand, base, set))])
     side_of = Dict(s.label => s for s in sides)
-    rank(l) = is_reference(side_of[l]) ? (1, l) : side_of[l].base ? (2, l) : (3, l)
-    sort!(labels; by = rank)
+    # in the order of the sides: Ipopt, the base or a report's own run, then the runs beside it as given
+    sort!(labels; by = l -> findfirst(s -> s.label == l, sides))
     println(io, "<div class=\"wide\"><table class=\"table table-sm summary\"><thead><tr><th rowspan=\"2\">set</th><th rowspan=\"2\" title=\"compared out of the whole set\">problems</th>")
     foreach(l -> print(io, "<th colspan=\"3\" class=\"g\">", title(l), "</th>"), labels)
     print(io, "</tr><tr>")
@@ -740,7 +743,11 @@ function write_report(site, root; base = nothing, wall = 7200.0, title = "MadNLP
     println(io, "<p class=\"m\">Benchmark ", escape_html(join(versions, ", ")), ": the version fixes the instances, the options, Ipopt and HSL.</p>")
     # the runs the base names link to their reports
     base === nothing || isempty(base.label) || println(io, "<p class=\"m\">Base: ", replace(escape_html(base.label), r"\b(run-[a-z0-9-]+|pr-\d+(?:-[0-9a-f]{8})?|master-[0-9a-f]{8})\b" => m -> "<a href=\"../$m/\">$m</a>"), "</p>")
-    println(io, "<p class=\"m\">SGM: shifted geometric mean of the solve time, with a shift of 10 s and a failure counting as the time limit of a solve (CPU ", round(Int, walls["cpu"]), " s, GPU ", round(Int, walls["cuda"]), " s, for every solver on those pages), over the problems that all solvers shown have run. SSGM: the SGM scaled so that Ipopt, or the best solver where Ipopt has not run, is 1.</p>")
+    # a run that asked for another limit is held to it (`side_wall`): say which
+    asked = [(s.label, side_wall(s, cand, base, walls)) for s in sides if side_wall(s, cand, base, walls) != walls[side_device(s)]]
+    limits = "CPU " * string(round(Int, walls["cpu"])) * " s, GPU " * string(round(Int, walls["cuda"])) * " s" *
+        (isempty(asked) ? ", for every solver on those pages" : "; " * join(["$(escape_html(l)) $(round(Int, w)) s" for (l, w) in asked], ", ") * ", as their runs asked")
+    println(io, "<p class=\"m\">SGM: shifted geometric mean of the solve time, with a shift of 10 s and a failure counting as the time limit of a solve (", limits, "), over the problems that all solvers shown have run. SSGM: the SGM scaled so that Ipopt, or the best solver where Ipopt has not run, is 1.</p>")
     page(joinpath(site, "index.html"), title, String(take!(io)), bar; refresh = live, assets)
     # for a check outside this machine that the report is alive
     write_atomic(joinpath(site, "status.json"), "{\"state\":\"$(finished ? "finished" : "running")\",\"updated\":\"$stamp\"}\n")

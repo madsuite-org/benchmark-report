@@ -148,6 +148,12 @@ end
 # Runs to show beside a report, from comparisons.toml in this repository: `["<folder>"] with = [...]`.
 const COMPARISONS = Ref(joinpath(dirname(@__DIR__), "comparisons.toml"))
 
+# The CPU and GPU models of a run's machines, without the host, the allocation or the driver.
+function hardware_models(rs)
+    model(line) = (cpu = match(r"^[^:]*: (.*?) \(", line); gpu = match(r"; (.*?), [0-9.]+ GB, driver", line);
+        (cpu === nothing ? line : cpu[1]) * (gpu === nothing ? "" : "; " * gpu[1]))
+    return Set(model(line) for line in Iterators.flatten(values(rs.machines)))
+end
 host_of(rs) = (m = match(r"shin-compute-(\d+)", join(Iterators.flatten(values(rs.machines)), " ")); m === nothing ? "" : m[1])
 
 # the comparisons people choose in the app, in the uploads root, which the app writes; they come on
@@ -188,9 +194,12 @@ end
 
 # The report of each column that is another run, by the column's label, for links.
 const COLUMN_REPORTS = Dict{String, String}()
+# the labels of the runs shown beside a report, in the order the report gives them
+const COLUMN_ORDER = String[]
 
 function with_comparisons(base, live, name)
     empty!(COLUMN_REPORTS)
+    empty!(COLUMN_ORDER)
     entry = comparisons_of(name)
     others, names = get(entry, "with", String[]), get(entry, "names", String[])
     isempty(others) && return base
@@ -211,10 +220,12 @@ function with_comparisons(base, live, name)
         occursin(r"\"local\"\s*:\s*true", text) && (label *= " [local]")
         occursin(r"\"fork\"\s*:", text) && (label *= " [fork]")
         host = host_of(rs)
-        # the same machine only if its hardware is the same as this run's
-        same = host == host_of(own) && Set(Iterators.flatten(values(rs.machines))) == Set(Iterators.flatten(values(own.machines)))
+        # the same machine if its processors are of the same models as this run's: on a cluster the
+        # nodes of one model differ only in their name and in what was allocated (Sungho, 2026-12-02)
+        same = host == host_of(own) && hardware_models(rs) == hardware_models(own)
         label = label * (isempty(host) ? "" : " ($host)") * (same ? "" : " †")
         COLUMN_REPORTS[label] = other          # the column's name links to its report
+        push!(COLUMN_ORDER, label)
         base === nothing && (base = ResultSet(""))
         for ((device, set, config), rows) in rs.rows
             base.rows[(device, set, "cmp:$label:$config")] = rows

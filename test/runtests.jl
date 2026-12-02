@@ -103,6 +103,8 @@ end
             @test occursin("<td", page)
             # the 900 s solve: past the benchmark's 600 s, within the 7200 s the run asked for
             @test count("<td class=\"l fail\"", page) == failed
+            # and the summary says which limit each solver is held to
+            @test occursin("7200 s, as their runs asked", read(joinpath(site, "index.html"), String)) == (failed == 0)
         end
     end
 end
@@ -614,6 +616,38 @@ end
             touch(joinpath(live, "run-old", "run.json"))
             BenchmarkReport.build_run(live, site, "run-old")
             @test BenchmarkReport.REPORTS["report-1"].mtime > before
+        finally
+            BenchmarkReport.UPLOADS[] = ""
+        end
+    end
+end
+
+@testset "a report's runs in its order, on the same hardware when of the same models" begin
+    mktempdir() do root
+        _, clone, _ = archive_clone(root)
+        BenchmarkReport.REPOSITORY[] = clone
+        BenchmarkReport.FETCH[] = false
+        live, site = mkpath(joinpath(root, "live")), mkpath(joinpath(root, "site"))
+        # cluster nodes: hosts of their own, the third of another processor
+        for (name, host, cpu) in (("run-a", "node2603", ""), ("run-b", "node2604", ""), ("run-c", "node2605", "Other CPU"))
+            d = mkpath(joinpath(live, name))
+            hostile_results(d)
+            meta = joinpath(d, "machine", "smoke_default.csv.meta.toml")
+            text = replace(read(meta, String), "host = \"<script>alert(3)</script>\"" => "host = \"$host\"")
+            isempty(cpu) || (text = replace(text, r"cpu_model = \"[^\"]*\"" => "cpu_model = \"$cpu\""))
+            write(meta, text)
+            write(joinpath(d, "run.json"), """{"repository":"o/r","pr":"","title":"$name","commit":"","state":"finished"}""")
+        end
+        uploads = mkpath(joinpath(root, "uploads"))
+        # labels in the opposite of alphabetical order
+        write(joinpath(mkpath(joinpath(uploads, "report-2")), "report.toml"), "title = \"order\"\nruns = [\"run-a\", \"run-b\", \"run-c\"]\nlabels = [\"zulu\", \"yankee\", \"xray\"]\n")
+        BenchmarkReport.UPLOADS[] = uploads
+        try
+            reset_runs()
+            BenchmarkReport.build_all(live, site)
+            page = read(joinpath(site, "report-2", "smoke.html"), String)
+            at(s) = something(findfirst(s, page), 0:0)[1]
+            @test 0 < at(">zulu (GPU)<") < at(">yankee (GPU)<") < at(">xray † (GPU)<")   # as given; only the other model marked
         finally
             BenchmarkReport.UPLOADS[] = ""
         end
