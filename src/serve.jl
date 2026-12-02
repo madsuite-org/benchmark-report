@@ -265,15 +265,26 @@ end
 
 function build_all(live, site; repository = DEFAULT_REPOSITORY)
     LIVE[] = live
-    names = [(root, name) for (root, name) in folders(live) if is_run(root, name)]
-    for (root, name) in names
+    # After a restart every page is rebuilt, which takes minutes; a run or report without a page
+    # meanwhile is "not found" (Sungho, 2026-12-02). So what has no page yet goes first, the newest
+    # first (a report reads its runs' files itself, so it need not wait for their pages), and the
+    # folders are looked at again after each build, so that one created during the rebuild is built
+    # next rather than at its end.
+    order((root, name)) = (isfile(joinpath(site, name, "index.html")), -mtime(joinpath(root, name)))
+    done, any_run = Set{String}(), false
+    while true
+        left = [(root, name) for (root, name) in folders(live) if !(name in done) && is_run(root, name)]
+        isempty(left) && break
+        root, name = argmin(order, left)
+        push!(done, name)
+        any_run = true
         try
             build_run(root, site, name)
         catch err
             @warn "$name: the report was not updated" exception = err
         end
     end
-    isempty(names) || !isempty(RUNS) || error("no report could be built")
+    !any_run || !isempty(RUNS) || error("no report could be built")
     publish(site; repository)
     write_atomic(joinpath(site, "version.json"), "{\"commit\":\"", code_commit(), "\",\"complete\":true}\n")
     return

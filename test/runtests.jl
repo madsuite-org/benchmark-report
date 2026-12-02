@@ -456,6 +456,26 @@ end
     end
 end
 
+@testset "after a restart, what has no page yet is built first" begin
+    mktempdir() do root
+        _, clone, _ = archive_clone(root)
+        BenchmarkReport.REPOSITORY[] = clone
+        BenchmarkReport.FETCH[] = false
+        live, site = mkpath(joinpath(root, "live")), mkpath(joinpath(root, "site"))
+        run(name) = (dir = mkpath(joinpath(live, name)); hostile_results(dir);
+            write(joinpath(dir, "run.json"), """{"repository":"o/r","title":"$name","commit":"$("b"^40)","state":"running"}"""))
+        run("run-old-one")
+        run("run-old-two")
+        reset_runs()
+        BenchmarkReport.build_all(live, site)
+        run("run-new-one")
+        reset_runs()
+        BenchmarkReport.build_all(live, site)
+        page(name) = mtime(joinpath(site, name, "index.html"))
+        @test page("run-new-one") < page("run-old-one") && page("run-new-one") < page("run-old-two")
+    end
+end
+
 @testset "results archived in another repository" begin
     mktempdir() do root
         _, archive, commit = archive_clone(root)
