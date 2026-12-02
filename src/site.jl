@@ -6,9 +6,13 @@
 # CPU blue, CUDA green. Its base is orange, Ipopt, the reference, gray, and further configurations
 # the next hues in order. Red marks failures only.
 # The values, for the light and the dark theme, are in `assets/style.css`.
-const COLORS = ["var(--s$i)" for i in 1:7]
+# The eight hues of the palette (assets/style.css) in the order in which each one added is the
+# farthest from those before it, in normal vision and with protanopia and deuteranopia, so that a
+# plot of few lines has the most distinct colors (Sungho, 2026-12-02)
+# (`--s8` with its value too, for a page read with a cached style.css from before it)
+const COLORS = [i == 8 ? "var(--s8,#e34948)" : "var(--s$i)" for i in (1, 2, 3, 4, 8, 6, 7, 5)]
 const REFERENCE_COLOR = "var(--ref)"
-device_color(device) = device == "cuda" ? COLORS[3] : device == "amdgpu" ? COLORS[5] : COLORS[1]
+device_color(device) = device == "cuda" ? "var(--s3)" : device == "amdgpu" ? "var(--s5)" : "var(--s1)"
 
 const SET_TITLES = Dict("acopf" => "ACOPF", "cops" => "COPS", "cutest" => "CUTEst", "mittelmann" => "Mittelmann")
 
@@ -76,11 +80,13 @@ function report_sides(cand, base; own = "current")
     # a report names its first run's column itself, without the configuration's name
     append!(sides, [(own == "current" ? label(k, own) : k[2] == "ipopt" ? "Ipopt" : own, k, false) for k in keys_of(cand)])
     sort!(sides; by = s -> s[2][2] != "ipopt")
-    others = sort!(unique!([l for (l, _, _) in sides if l ∉ ("Ipopt", own, "master")]))
-    color(l, device) = l == "Ipopt" ? REFERENCE_COLOR : l == own ? device_color(device) : l == "master" ? COLORS[2] : COLORS[mod1(3 + findfirst(==(l), others), length(COLORS))]
+    # every line its own color, in order: a plot shows every solver of every device, so a run's
+    # host and GPU lines, which share its name, must not share a color
+    drawn = [(l, k) for (l, k, _) in sides if l != "Ipopt"]
+    color(l, k) = l == "Ipopt" ? REFERENCE_COLOR : COLORS[mod1(findfirst(==((l, k)), drawn), length(COLORS))]
     # the device is part of a solver's name, so that host and GPU solvers sit side by side (Sungho)
     named(l, k) = l * " (" * (k[2] == "ipopt" ? "CPU" : device_name(k[1])) * ")"
-    return [Side(named(l, k), color(l, k[1]), k, b) for (l, k, b) in sides]
+    return [Side(named(l, k), color(l, k), k, b) for (l, k, b) in sides]
 end
 
 side_rows(side, cand, base, set) = get((side.base ? base : cand).rows, (side.key[1], set, side.key[2]), Dict{String, Any}())

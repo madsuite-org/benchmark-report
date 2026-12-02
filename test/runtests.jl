@@ -107,6 +107,18 @@ end
     end
 end
 
+@testset "every line of a plot has a color of its own" begin
+    @test allunique(BenchmarkReport.COLORS) && length(BenchmarkReport.COLORS) == 8
+    rows(keys...) = (; rows = Dict(k => Dict{String, Any}() for k in keys))
+    cand = rows(("cpu", "smoke", "default"), ("cuda", "smoke", "default"), ("cpu", "smoke", "ipopt"))
+    # a run compared with this one, on both devices: its host and GPU lines share its name
+    base = rows(("cpu", "smoke", "cmp:old:default"), ("cuda", "smoke", "cmp:old:default"))
+    sides = BenchmarkReport.report_sides(cand, base)
+    drawn = [s for s in sides if !BenchmarkReport.is_reference(s)]
+    @test length(drawn) == 4 && allunique([s.color for s in drawn])
+    @test drawn[1].color == BenchmarkReport.COLORS[1]
+end
+
 @testset "a solve past its run's limit counts as stopped there" begin
     mktempdir() do root
         results, site = mkpath(joinpath(root, "results")), joinpath(root, "site")

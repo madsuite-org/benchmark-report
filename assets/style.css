@@ -1,7 +1,7 @@
 :root{--ink:#0b0b0b;--ink2:#52514e;--line:#e4e3df;--line2:#d6d5cf;--paper:#fcfcfb;--card:#fff;--soft:#ecebe6;--hover:#f3f2ee;--band:#1f2a37;--link:#1c5fb0;--bad:#b3261e;--on-bg:#ddeafa;--on:#14488a;
---cpu-bg:#ddeafa;--cpu:#14488a;--cuda-bg:#d5f1e5;--cuda:#0c5f42;--amdgpu-bg:#fae0ea;--amdgpu:#8a1f4c;--ref:#3f3e3b;--s1:#2a78d6;--s2:#eb6834;--s3:#1baf7a;--s4:#eda100;--s5:#e87ba4;--s6:#008300;--s7:#6250d6}
+--cpu-bg:#ddeafa;--cpu:#14488a;--cuda-bg:#d5f1e5;--cuda:#0c5f42;--amdgpu-bg:#fae0ea;--amdgpu:#8a1f4c;--ref:#3f3e3b;--s1:#2a78d6;--s2:#eb6834;--s3:#1baf7a;--s4:#eda100;--s5:#e87ba4;--s6:#008300;--s7:#6250d6;--s8:#e34948}
 [data-bs-theme=dark]{--ink:#f0efec;--ink2:#c3c2b7;--line:#33332f;--line2:#4a4a45;--paper:#1a1a19;--card:#232322;--soft:#33332f;--hover:#262625;--band:#10161d;--link:#7db3f0;--bad:#ff8a80;--on-bg:#1d3a5f;--on:#b9d6fa;
---cpu-bg:#1d3a5f;--cpu:#b9d6fa;--cuda-bg:#123f30;--cuda:#a6e8cf;--amdgpu-bg:#4d1d33;--amdgpu:#f5bdd2;--ref:#d6d5cf;--s1:#3987e5;--s2:#d95926;--s3:#199e70;--s4:#c98500;--s5:#d55181;--s6:#008300;--s7:#9085e9}
+--cpu-bg:#1d3a5f;--cpu:#b9d6fa;--cuda-bg:#123f30;--cuda:#a6e8cf;--amdgpu-bg:#4d1d33;--amdgpu:#f5bdd2;--ref:#d6d5cf;--s1:#3987e5;--s2:#d95926;--s3:#199e70;--s4:#c98500;--s5:#d55181;--s6:#008300;--s7:#9085e9;--s8:#e66767}
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 body{font-size:15px;color:var(--ink);background:var(--paper)}
 main{padding-bottom:3em}
