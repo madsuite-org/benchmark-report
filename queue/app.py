@@ -2030,6 +2030,16 @@ def write_report_spec(cfg, r):
     os.replace(tmp, os.path.join(target, "report.toml"))
 
 
+def old_run_folder(cfg, job):
+    """The run folder `run-x<job>-...` in the uploads root of a job no longer in the queue's list, or None."""
+    try:
+        found = sorted(n for n in os.listdir(cfg.uploads) if re.fullmatch(rf"run-x{job}-[a-z0-9-]+", n)
+                       and os.path.isfile(os.path.join(cfg.uploads, n, "run.json")))
+    except (OSError, TypeError):
+        return None
+    return found[0] if len(found) == 1 else None
+
+
 def report_runs(q, given):
     """The columns of a report from what was given, [{job, label}] or job numbers: ([{job, folder,
     label}], None) or (None, problem). Every job must have a report of its own (a run)."""
@@ -2039,7 +2049,17 @@ def report_runs(q, given):
     for g in given:
         job, label = (g, "") if isinstance(g, int) else (g.get("job"), str(g.get("label") or "")) if isinstance(g, dict) else (None, "")
         j = next((x for x in q.data["jobs"] if isinstance(job, int) and x["id"] == job), None)
-        if j is None or not (j.get("sha") or j.get("folder")) or j["state"] == "waiting":
+        if j is None:
+            # a job old enough to have left the queue's list still has its run folder (with its run.json)
+            old = old_run_folder(q.cfg, job) if isinstance(job, int) and not isinstance(job, bool) else None
+            if old is None:
+                return None, f"There is no run of job {job}."
+            label = " ".join(label.split()) or f"job {job}"
+            if not LABEL.fullmatch(label):
+                return None, "A label has letters, digits, spaces and # ( ) . _ + - only, up to 40."
+            out.append({"job": job, "folder": old, "label": label})
+            continue
+        if not (j.get("sha") or j.get("folder")) or j["state"] == "waiting":
             return None, f"There is no run of job {job}."
         label = " ".join(label.split()) or j.get("label") or f"job {j['id']}"
         if not LABEL.fullmatch(label):

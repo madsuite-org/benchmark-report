@@ -821,6 +821,12 @@ class TestServer(Base):
         for bad in ({"title": "x", "runs": [999]}, {"title": "x", "runs": []}, {"runs": [a["id"]]}, {"title": "x", "runs": [a["id"], a["id"]]},
                     {"title": "x", "runs": [{"job": a["id"], "label": "x;rm"}]}, {"title": "x", "runs": [a["id"]], "with": 1}):
             self.assertEqual(self.call_api("POST", "/queue/api/reports", bad, token="tok-alice")[0], 400, bad)
+        # a job no longer in the queue's list, by its run folder
+        os.makedirs(os.path.join(self.cfg.uploads, "run-x777-0123abcd"))
+        open(os.path.join(self.cfg.uploads, "run-x777-0123abcd", "run.json"), "w").write("{}")
+        code, r3 = self.call_api("POST", "/queue/api/reports", {"title": "with an old run", "runs": [a["id"], {"job": 777, "label": "old"}]}, token="tok-alice")
+        self.assertEqual((code, [c["folder"] for c in r3["runs"]]), (201, [fa, "run-x777-0123abcd"]), r3)
+        self.assertEqual(self.call_api("DELETE", f"/queue/api/reports/{r3['id']}", token="tok-alice")[0], 200)
         self.assertEqual(self.call_api("DELETE", f"/queue/api/reports/{r['id']}", token="tok-alice")[0], 200)
         self.assertFalse(os.path.exists(os.path.join(self.cfg.uploads, f"report-{r['id']}")))
         # a run's label
