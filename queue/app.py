@@ -164,7 +164,7 @@ SIDES = {
                    "netlib,mm,miplib", {"netlib", "mm", "miplib", "smoke"}, "ipm", solverpages, {"default", "highs"},
                    "LP and QP interior point solver: solve times, iterations and failures, with HiGHS as the reference"),
     "madfuse": Side("madfuse", "MadFuse", "madsuite-org/MadFuse.jl", "https://github.com/madsuite-org/MadFuse.jl", "main",
-                    "acopf,cops", {"acopf", "cops", "smoke"}, "fuse", solverpages, {"default", "tuned", "madnlp"},
+                    "acopf,cops", {"acopf", "cops", "smoke"}, "fuse", solverpages, {"default", "tuned", "madnlp", "condensed"},
                     devices=("cuda",), private=True),
 }
 
@@ -2512,25 +2512,25 @@ def origin_badge(title):
             '<span class="origin" title="a pull request from a fork">fork</span> ' if title.startswith("Fork:") else "")
 
 
-# what the reference solver among a run's configurations is called in a column (MadIPM's, MadFuse's)
-CONFIG_LABELS = {"highs": "HiGHS", "madnlp": "MadNLP"}
+# what the reference solvers among a run's configurations are called in a column (MadIPM's, MadFuse's)
+CONFIG_LABELS = {"highs": "HiGHS", "madnlp": "MadNLP", "condensed": "MadNLP (condensed)"}
 
 
 def side_columns(side, runs, root_of, own=False):
     """The columns of a package's page for `runs` [(label, job)]. ExaModels: a run each. A solver: each
     run's configurations; on a run's own page labelled by configuration, in a report by the run's label,
-    with the configuration where the run has several of its solver; the reference once, the first run's."""
+    with the configuration where the run has several of its solver; each reference once, the first run's that has it."""
     if side.pages is exa:
         return exa.Columns([(label, j, root_of(j)) for label, j in runs])
-    cols, seen_ref = [], False
+    cols, seen = [], set()
     for label, j in runs:
         configs = (j.get("config") or "default").split(",")
         several = own or sum(c not in CONFIG_LABELS for c in configs) > 1
         for config in configs:
             ref = config in CONFIG_LABELS
-            if ref and seen_ref:
+            if ref and config in seen:
                 continue
-            seen_ref |= ref
+            seen.add(config)
             name = CONFIG_LABELS.get(config, (side.name if own else label) + (f" ({config})" if several and config != "default" else ""))
             cols.append((name, root_of(j), config))
     return solverpages.Columns(cols, tuple(side.sets.split(",")))

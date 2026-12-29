@@ -1228,10 +1228,10 @@ class TestServer(Base):
         post = lambda data: self.call_api("POST", "/queue/api/jobs", {"project": "madfuse", "external": True, "master": True} | data, token="tok-alice")
         for bad in ({"devices": "cpu"}, {"devices": "cpu,cuda"}, {"config": "highs"}, {"sets": "cutest"}, {"options": "tol=1"}):
             self.assertEqual(post(bad)[0], 400, bad)
-        code, job = post({"config": "default,tuned,madnlp", "options": "", "devices": "cuda"})
+        code, job = post({"config": "default,tuned,madnlp,condensed", "options": "", "devices": "cuda"})
         self.assertEqual(code, 201, job)
         j = next(x for x in self.q.data["jobs"] if x["id"] == job["id"])
-        self.assertEqual((j["devices"], j["sets"], j["config"]), ("cuda", "acopf,cops", "default,tuned,madnlp"))
+        self.assertEqual((j["devices"], j["sets"], j["config"]), ("cuda", "acopf,cops", "default,tuned,madnlp,condensed"))
         self.assertTrue(app.folder(j).startswith("fuse-x"))
         # its workers page, from the start and with a node setting up
         self.assertIn("<h1>Workers</h1>", self.get(f"/madfuse/{app.folder(j)}/workers.html", "alice")[1])
@@ -1243,7 +1243,7 @@ class TestServer(Base):
         head = "case,status,iters,nvar,ncon,nnzj,nnzh,obj,primal_feas,dual_feas,t_total\n"
         files = {}
         for config, row in (("default", "henon_10,-102,0,81,0,0,900,NaN,NaN,NaN,NaN"), ("tuned", "henon_10,1,9,81,0,0,900,7.2,1e-9,1e-9,0.1"),
-                            ("madnlp", "henon_10,1,9,81,0,0,900,7.2,1e-9,1e-9,0.2")):
+                            ("madnlp", "henon_10,1,9,81,0,0,900,7.2,1e-9,1e-9,0.2"), ("condensed", "henon_10,1,9,81,0,0,900,7.2,1e-9,1e-9,0.15")):
             files[f"G/cops_{config}.csv"] = head + row + "\n"
             files[f"G/cops_{config}.csv.meta.toml"] = 'device = "cuda"\nhost = "n1"\ngpu_name = "GPU"\n'
         body = self.make_tar(files)
@@ -1252,15 +1252,15 @@ class TestServer(Base):
         self.assertEqual(code, 200, out)
         self.assertFalse(j.get("failed_on"))                                       # a refusal is no machine's failure
         page = self.get(f"/madfuse/{app.folder(j)}/", "alice")[1]
-        for name in ("MadFuse", "MadFuse (tuned)", "MadNLP"):
+        for name in ("MadFuse", "MadFuse (tuned)", "MadNLP", "MadNLP (condensed)"):
             self.assertIn(f">{name}</th>", page)
         page = self.get(f"/madfuse/{app.folder(j)}/cops.html", "alice")[1]
         self.assertIn('<td class="l fail" title="status -102">r</td>', page); self.assertIn("r refused", page)
-        code, made = self.call_api("POST", "/queue/api/reports", {"title": "t", "project": "madfuse", "runs": [{"job": job["id"], "label": "main"}]}, token="tok-alice")
+        code, made = self.call_api("POST", "/queue/api/reports", {"title": "t", "project": "madfuse", "runs": [{"job": job["id"], "label": "main"}, {"job": job["id"], "label": "again"}]}, token="tok-alice")
         self.assertEqual(code, 201, made)
         page = self.get(f"/madfuse/report-{made['id']}/", "alice")[1]
-        for name in ("main", "main (tuned)", "MadNLP"):
-            self.assertIn(f">{name}</th>", page)
+        for name in ("main", "main (tuned)", "again", "again (tuned)", "MadNLP", "MadNLP (condensed)"):   # each reference once
+            self.assertEqual(page.count(f">{name}</th>"), 1, name)
         self.assertIn("MadFuse benchmarks", self.get("/madfuse/", "alice")[1])
         # its repository is private: anyone may read its name, and no page of it
         for page in (self.request("GET", "/")[2].decode(), self.get("/queue/help", "alice")[1]):
