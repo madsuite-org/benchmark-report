@@ -1861,7 +1861,7 @@ def help_page(cfg, login):
            ("GET packages", "the packages benchmarked: repository, harness, sets, configurations, address"),
            ("POST jobs/&lt;id&gt;/cancel, …/note, …/label, …/reopen", "cancel a job; change its note or label; run a failed job again, keeping its results"),
            ("POST jobs/&lt;id&gt;/token", "replace a job's token, for one that leaked: answers the new one, and the old one stops working"),
-           ('GET reports, POST reports {"title", "runs": [JOB, {"job": JOB, "label": "..."}]}', "list or make reports: the first run is the first column; up to 12"),
+           ('GET reports, POST reports {"title", "runs": [JOB, {"job": JOB, "label": "..."}], "project"}', "list or make reports: the first run is the first column; up to 12. A run of a package other than MadNLP can have several configurations: \"config\" takes one of them as the column"),
            ("GET, PATCH, DELETE reports/&lt;id&gt;", "read, change (title, runs) or delete a report"),
            ("GET suspects?device=cpu|cuda", "the usual suspects: of the finished full runs, each configuration ranked by instances solved, what the best quarter of them failed at least once")]
     rows = "".join(f"<tr><td class=\"l\"><code>{a}</code></td><td class=\"l\">{b}</td></tr>" for a, b in api)
@@ -2044,6 +2044,41 @@ def write_report_spec(cfg, r):
     os.replace(tmp, os.path.join(target, "report.toml"))
 
 
+def side_jobs(cfg, q, side):
+    """`{number: job}` of every run of a package: the queue's, and those that have left its list (it keeps
+    the last 50 of all packages), read back from their run folders."""
+    out = {j["id"]: j for j in q.data["jobs"] if j.get("project") == side.key}
+    try:
+        names = [n for n in os.listdir(cfg.uploads) if re.fullmatch(rf"{side.prefix}-x\d+-[a-z0-9-]{{0,40}}", n)]
+    except (OSError, TypeError):
+        return out
+    for n in names:
+        jid, root = int(re.match(rf"{side.prefix}-x(\d+)", n)[1]), os.path.join(cfg.uploads, n)
+        if jid in out:
+            continue
+        try:
+            with open(os.path.join(root, "run.json")) as f:
+                doc, at = json.load(f), int(os.fstat(f.fileno()).st_mtime)
+        except (OSError, ValueError):
+            continue
+        files = {(d, m[2]): os.path.join(root, d, f) for d in sorted(os.listdir(root)) if os.path.isdir(os.path.join(root, d)) and d not in ("nodes", "logs")
+                 for f in sorted(os.listdir(os.path.join(root, d))) for m in [re.fullmatch(r"([a-z]+)_([A-Za-z0-9_.+-]+)\.csv", f)] if m}
+        devices = set()
+        for path in {os.path.dirname(p): p for p in files.values()}.values():       # one of each machine's
+            try:
+                with open(path + ".meta.toml") as f:
+                    devices |= set(re.findall(r'^device\s*=\s*"([a-z]+)"', f.read(), re.M))
+            except OSError:
+                pass
+        # the solver's own configurations first, then the reference solvers
+        config = sorted({c for _, c in files}, key=lambda c: (c in CONFIG_LABELS, c != "default", c))
+        out[jid] = {"id": jid, "folder": n, "kind": "commit", "pr": None, "ref": doc.get("commit"), "sha": doc.get("commit") or "", "project": side.key,
+                    "title": re.sub(r"^Job \d+: ", "", str(doc.get("title") or "")), "by": str(doc.get("by") or ""), "state": "finished", "queued": at, "started": at,
+                    "ended": at, "external": True, "nodes": {}, "devices": ",".join(sorted(devices)) or "cpu", "config": ",".join(config) or "default", "gone": True,
+                    **({"local": True} if doc.get("local") else {}), **({"fork": doc["fork"]} if doc.get("fork") else {})}
+    return out
+
+
 def old_run_folder(cfg, job):
     """The run folder `run-x<job>-...` in the uploads root of a job no longer in the queue's list, or None."""
     try:
@@ -2052,6 +2087,44 @@ def old_run_folder(cfg, job):
     except (OSError, TypeError):
         return None
     return found[0] if len(found) == 1 else None
+
+
+def column_key(c):
+    """What names a column of a report: its job's number, with its configuration where it is one of several."""
+    return f"{c['job']}:{c['config']}" if c.get("config") else str(c["job"])
+
+
+def side_report_runs(cfg, q, side, given):
+    """`report_runs` for a package the app renders itself. A run of it can have several configurations,
+    each a column of its own: {job, config, label}, or a job alone for all of its (a reference solver the
+    report has already is not taken twice)."""
+    if not isinstance(given, list) or not given:
+        return None, "runs is a list of jobs, a number or {\"job\": N, \"config\": \"...\", \"label\": \"...\"} each."
+    jobs, out = side_jobs(cfg, q, side), []
+    for g in given:
+        g = {"job": g} if isinstance(g, int) and not isinstance(g, bool) else g
+        if not isinstance(g, dict) or set(g) - {"job", "config", "label", "folder"}:
+            return None, "Each of runs is a job's number, or {\"job\": N, \"config\": \"...\", \"label\": \"...\"}."
+        j = jobs.get(g.get("job")) if isinstance(g.get("job"), int) else None
+        if j is None or not (j.get("sha") or j.get("folder")) or j["state"] == "waiting":
+            return None, f"There is no run of job {g.get('job')} of {side.name}."
+        configs, asked, label = (j.get("config") or "default").split(","), str(g.get("config") or ""), " ".join(str(g.get("label") or "").split())
+        if asked and asked not in configs:
+            return None, f"Job {j['id']} has no configuration {asked}: it has {', '.join(configs)}."
+        for config in [asked] if asked else configs:
+            ref = CONFIG_LABELS.get(config)
+            if not asked and ref and len(configs) > 1 and any(c.get("config") == config for c in out):
+                continue
+            base = label or (j.get("label") or f"job {j['id']}")
+            name_ = (label if asked and label else ref or base + (f" ({config})" if config != "default" else ""))
+            if not LABEL.fullmatch(name_):
+                return None, "A label has letters, digits, spaces and # ( ) . _ + - only, up to 40."
+            out.append({"job": j["id"], "folder": folder(j), "label": name_, **({"config": config} if len(configs) > 1 else {})})
+    if len(out) > 12:
+        return None, "A report has up to 12 columns."
+    if len({c["label"] for c in out}) != len(out):
+        return None, "Two columns have the same label: give one of them another."
+    return out, None
 
 
 def report_runs(q, given):
@@ -2097,41 +2170,57 @@ def public_report(cfg, r, links=None):
 
 
 def change_report(cfg, q, rid, add=None, label="", remove=None):
-    """Add a run (a job's number) as a column of report `rid`, or take one away. Why not, or None."""
+    """Add a column to report `rid`, a run by its job's number (or `N:config`, one configuration of it), or
+    take one away. Why not, or None."""
     with q.changed:
         store = load_reports(cfg)
         r = store["reports"].get(str(rid))
         if r is None:
             return "There is no such report."
-        given = [{"job": c["job"], "label": c["label"]} for c in r["runs"] if c["job"] != remove]
+        side = SIDES.get(r.get("project") or "")
+        columns = r["runs"]
+        if side is not None:
+            # a report from before columns were configurations: its runs' configurations, each a column
+            columns, problem = side_report_runs(cfg, q, side, columns)
+            if problem:
+                return problem
+        given = [{k: c[k] for k in ("job", "config", "label") if c.get(k)} for c in columns if column_key(c) != str(remove)]
         if add is not None:
-            if any(c["job"] == add for c in given):
-                return f"Job {add} is a column already."
-            given.append({"job": add, "label": label})
+            job, _, config = str(add).partition(":")
+            if any(column_key(c) == str(add) for c in given):
+                return f"Job {job}{', ' + config if config else ''} is a column already."
+            given.append({"job": int(job), "label": label, **({"config": config} if config else {})})
         if not given:
             return "A report keeps at least one column."
-        runs, problem = report_runs(q, given)
+        runs, problem = side_report_runs(cfg, q, side, given) if side is not None else report_runs(q, given)
         if problem:
             return problem
         r["runs"] = runs
         save_reports(cfg, store)
-        write_report_spec(cfg, r)
+        if side is None:
+            write_report_spec(cfg, r)
     return None
 
 
 def report_columns(cfg, q, login, name):
     """On a report, for members: its columns, each with a button to take it away, and a form to add
-    a run as one more."""
+    a run as one more (of a package whose runs have several configurations, one of them)."""
     e, rid = html.escape, name.removeprefix("report-")
     r = load_reports(cfg)["reports"].get(rid)
     if not r:
         return ""
+    side = SIDES.get(r.get("project") or "")
+    columns = r["runs"] if side is None else side_report_runs(cfg, q, side, r["runs"])[0] or r["runs"]
     hidden = f'<input type="hidden" name="csrf" value="{sign(cfg, "csrf|" + login)}"><input type="hidden" name="report" value="{e(rid)}">'
-    chips = " ".join(f'<form method="post" action="{e(cfg.base)}/report-columns" class="d-inline">{hidden}<input type="hidden" name="remove" value="{c["job"]}">'
-                     f'<button class="btn btn-sm btn-outline-secondary" title="Take this column away">{e(c["label"])} ×</button></form>' for c in r["runs"])
-    have = {c["job"] for c in r["runs"]}
-    runs = sorted((j for j in q.data["jobs"] if (j.get("sha") or j.get("folder")) and j["state"] != "waiting" and j["id"] not in have), key=lambda j: -j["id"])[:300]
-    options = "".join(f'<option value="{j["id"]}">Job {j["id"]}: {e((j.get("label") or j.get("title") or "")[:60])}</option>' for j in runs)
+    chips = " ".join(f'<form method="post" action="{e(cfg.base)}/report-columns" class="d-inline">{hidden}<input type="hidden" name="remove" value="{e(column_key(c))}">'
+                     f'<button class="btn btn-sm btn-outline-secondary" title="Take this column away">{e(c["label"])} ×</button></form>' for c in columns)
+    have = {column_key(c) for c in columns}
+    jobs = [j for j in q.data["jobs"] if not is_side(j)] if side is None else side_jobs(cfg, q, side).values()
+    choices = []
+    for j in sorted((j for j in jobs if (j.get("sha") or j.get("folder")) and j["state"] != "waiting"), key=lambda j: -j["id"])[:300]:
+        what, configs = f'Job {j["id"]}: {(j.get("label") or j.get("title") or "")[:60]}', (j.get("config") or "default").split(",")
+        choices += [(str(j["id"]), what)] if side is None or len(configs) == 1 else [(f'{j["id"]}:{c}', f"{what}, {CONFIG_LABELS.get(c, c)}") for c in configs]
+    options = "".join(f'<option value="{e(k)}">{e(what)}</option>' for k, what in choices if k not in have)
     add = (f'<details class="d-inline-block addcol"><summary class="btn btn-sm btn-outline-primary">Add column</summary>'
            f'<form method="post" action="{e(cfg.base)}/report-columns" class="d-inline-flex gap-1 mt-1">{hidden}'
            f'<select name="add" class="form-select form-select-sm" style="width:auto;max-width:22em">{options}</select>'
@@ -2522,9 +2611,12 @@ def side_columns(side, runs, root_of, own=False):
     run's configurations; on a run's own page labelled by configuration, in a report by the run's label,
     with the configuration where the run has several of its solver; each reference once, the first run's that has it."""
     if side.pages is exa:
-        return exa.Columns([(label, j, root_of(j)) for label, j in runs])
+        return exa.Columns([(label, j, root_of(j)) for label, j, *_ in runs])
     cols, seen = [], set()
-    for label, j in runs:
+    for label, j, *one in runs:
+        if one and one[0]:
+            cols.append((label, root_of(j), one[0]))         # a report's column: one configuration, by its label
+            continue
         configs = (j.get("config") or "default").split(",")
         several = own or sum(c not in CONFIG_LABELS for c in configs) > 1
         for config in configs:
@@ -2564,7 +2656,7 @@ def side_dashboard(cfg, q, login, side):
     same tables, tags and search."""
     q.settle_all(cfg)
     e = html.escape
-    jobs = {j["id"]: j for j in q.data["jobs"] if j.get("project") == side.key}
+    jobs = side_jobs(cfg, q, side)
     reports = sorted((r for r in load_reports(cfg)["reports"].values() if r.get("project") == side.key), key=lambda r: -r["id"])
     def report_row(r):
         cols = ", ".join(e(c["label"]) for c in r["runs"])
@@ -3184,15 +3276,20 @@ def handler(cfg, q):
                         title = " ".join(str(data.get("title") or (r or {}).get("title") or "").split())
                         if not 1 <= len(title) <= 120:
                             return reply(400, {"error": "Give a title, up to 120 characters."})
-                        runs, problem = report_runs(q, data["runs"]) if "runs" in data or r is None else (r["runs"], None)
-                        if problem:
-                            return reply(400, {"error": problem})
                         # a report is of one package's runs: MadNLP's (built by the builder) or ExaModels' (exa.py)
                         project = (r or {}).get("project") or str(data.get("project") or "madnlp")
                         if project != "madnlp" and project not in SIDES:
                             return reply(400, {"error": "project is one of madnlp, " + ", ".join(SIDES) + "."})
+                        side = SIDES.get(project)
+                        if "runs" not in data and r is not None:
+                            runs, problem = r["runs"], None
+                        else:
+                            given = data.get("runs")
+                            runs, problem = side_report_runs(cfg, q, side, given) if side is not None else report_runs(q, given)
+                        if problem:
+                            return reply(400, {"error": problem})
                         by_id = {j["id"]: j for j in q.data["jobs"]}
-                        if any((by_id.get(c["job"]) or {}).get("project", "madnlp") != project for c in runs):
+                        if side is None and any((by_id.get(c["job"]) or {}).get("project", "madnlp") != project for c in runs):
                             return reply(400, {"error": f"Every run of a report of {project} is a job of {project}."})
                         if r is None:
                             r = {"id": store["next"], "by": login, "created": int(time.time())}
@@ -3421,17 +3518,17 @@ def handler(cfg, q):
             parts = path[len(f"/{side.key}/"):].split("/")
             if parts in ([""], ["index.html"]):
                 return self.send(200, side_dashboard(cfg, q, login, side))
-            jobs = {j["id"]: j for j in q.data["jobs"] if j.get("project") == side.key}
+            jobs = side_jobs(cfg, q, side)
             root_of = lambda j: os.path.join(cfg.uploads, folder(j)) if cfg.uploads else ""
             rm = re.fullmatch(r"report-(\d{1,6})", parts[0])
             report = load_reports(cfg)["reports"].get(rm[1]) if rm else None
             if report is not None and report.get("project") == side.key:
-                runs = [(c["label"], jobs.get(c["job"])) for c in report["runs"]]
-                if any(j is None for _, j in runs):
+                runs = [(c["label"], jobs.get(c["job"]), c.get("config")) for c in report["runs"]]
+                if any(j is None for _, j, _ in runs):
                     return self.send(404, shell(cfg, login, "Not found", "<p>A run of this report is gone.</p>"))
                 cols = side_columns(side, runs, root_of)
                 j, crumb, subtitle = None, f"Report {report['id']}", report["title"]
-                running = any(j_["state"] == "running" for _, j_ in runs)
+                running = any(j_["state"] == "running" for _, j_, _ in runs)
                 commit = ""
             else:
                 ok = re.fullmatch(rf"{side.prefix}-x\d+-[a-z0-9-]{{0,40}}", parts[0])
@@ -3454,12 +3551,17 @@ def handler(cfg, q):
                 if not (m and m[1] in cols.sets):
                     return self.send(404, shell(cfg, login, "Not found", "<p>There is no such page.</p>"))
                 content = side.pages.set_page(cols, m[1])
-            stamp = side.pages.updated(sorted({root_of(j_) for _, j_ in (runs if j is None else [(None, j)])}))
+            stamp = side.pages.updated(sorted({root_of(j_) for _, j_, *_ in (runs if j is None else [(None, j)])}))
             line = (f'{origin_badge(subtitle)}<span class="subtitle">{html.escape(subtitle)}</span> {commit} '
                     f'<span class="state {"on" if running else "off"}">{"running" if running else "finished"}</span> '
                     f'<span class="m">updated <span class="ago" data-t="{stamp}">{stamp.replace("T", " ").rstrip("Z")} UTC</span></span>')
             menu = side.pages.tabs(cols, workers=j is not None and running, raw=j is not None)
-            panel = f'<div class="jobbar">{job_details(cfg, j)} {actions(cfg, q, login, j)}</div>' if j is not None else ""
+            if j is not None:
+                panel = f'<div class="jobbar">{job_details(cfg, j)} {"" if j.get("gone") else actions(cfg, q, login, j)}</div>'
+            else:
+                # a report's columns, to take away or add to, as on MadNLP's (Sungho)
+                panel = (f'<div class="jobbar jobhead">{report_columns(cfg, q, login, parts[0])}'
+                         f'<details class="more"><summary>Details</summary>{report_details(cfg, q, parts[0])}</details></div>')
             return self.send(200, side_shell(cfg, login, side, subtitle, crumb, line, menu, panel + content, running))
 
         def exa_data(self, path, login, j, root, rel):
@@ -3566,11 +3668,12 @@ def handler(cfg, q):
             if self.path == "/queue/report-columns":
                 rid = get("report")
                 add, remove = get("add"), get("remove")
-                problem = change_report(cfg, q, rid, add=int(add) if add.isdigit() else None, label=get("name").strip(),
-                                        remove=int(remove) if remove.isdigit() else None) if rid.isdigit() else "No such report."
+                column = lambda v: v if re.fullmatch(r"\d{1,9}(:[A-Za-z0-9_.+-]{1,100})?", v) else None
+                problem = change_report(cfg, q, rid, add=column(add), label=get("name").strip(), remove=column(remove)) if rid.isdigit() else "No such report."
                 if problem:
                     return self.send(400, shell(cfg, login, "Report", f"<p>{html.escape(problem)}</p>"))
-                return self.redirect(f"{cfg.reports}/report-{rid}/")
+                project = load_reports(cfg)["reports"][rid].get("project")
+                return self.redirect(f"{side_base(cfg, project) if project in SIDES else cfg.reports}/report-{rid}/")
             if self.path == "/queue/update":
                 pr = get("pr")
                 if not pr.isdigit():

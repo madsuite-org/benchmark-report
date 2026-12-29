@@ -1271,6 +1271,39 @@ class TestServer(Base):
         page = self.get(f"/madfuse/report-{made['id']}/", "alice")[1]
         for name in ("main", "main (tuned)", "again", "again (tuned)", "MadNLP", "MadNLP (condensed)"):   # each reference once
             self.assertEqual(page.count(f">{name}</th>"), 1, name)
+        # a column is one configuration of a run, chosen when the report is made or on its page
+        report = lambda runs: self.call_api("POST", "/queue/api/reports", {"title": "t", "project": "madfuse", "runs": runs}, token="tok-alice")
+        self.assertEqual(report([{"job": job["id"], "config": "nope"}])[0], 400)
+        self.assertEqual(report([{"job": job["id"], "config": "tuned"}, {"job": job["id"], "config": "tuned"}])[0], 400)    # one label twice
+        code, one = report([{"job": job["id"], "config": "tuned", "label": "new"}, {"job": job["id"], "config": "madnlp"}])
+        self.assertEqual((code, [(c["config"], c["label"]) for c in one["runs"]]), (201, [("tuned", "new"), ("madnlp", "MadNLP")]), one)
+        url = f"/madfuse/report-{one['id']}/"
+        heads = lambda: re.findall(r">([^<>]+)</th>", self.get(url, "alice")[1])
+        page = self.get(url, "alice")[1]
+        self.assertIn(">new</th>", page); self.assertIn(">MadNLP</th>", page); self.assertNotIn("MadNLP (condensed)</th>", page)
+        self.assertIn("Add column", page)
+        self.assertIn(f'<option value="{job["id"]}:condensed">', page); self.assertNotIn(f'<option value="{job["id"]}:tuned">', page)
+        def change(**form):
+            token = app.sign(self.cfg, "csrf|alice")
+            body = urllib.parse.urlencode({"csrf": token, "report": one["id"], **form}).encode()
+            return self.request("POST", "/queue/report-columns", body, {"Cookie": f"s={app.new_session(self.cfg, 'alice')}",
+                                "Content-Type": "application/x-www-form-urlencoded", "Content-Length": str(len(body))})
+        code, headers, _ = change(add=f"{job['id']}:condensed")
+        self.assertEqual((code, dict(headers).get("Location")), (303, "https://x" + url))
+        self.assertIn("MadNLP (condensed)", heads())
+        self.assertEqual(change(add=f"{job['id']}:condensed")[0], 400)              # there already
+        self.assertEqual(change(remove=f"{job['id']}:madnlp")[0], 303)
+        self.assertNotIn("MadNLP", heads()); self.assertIn("new", heads())
+        # a run that has left the queue's list still opens, alone and in reports, and can be a column
+        kept, name = list(self.q.data["jobs"]), app.folder(j)
+        self.q.data["jobs"] = [x for x in kept if x["id"] != job["id"]]
+        for path in (url, f"/madfuse/report-{made['id']}/", f"/madfuse/{name}/", f"/madfuse/{name}/cops.html"):
+            code, page = self.get(path, "alice")
+            self.assertEqual(code, 200, path); self.assertIn("MadNLP (condensed)", page)
+        self.assertEqual(change(add=f"{job['id']}:default", name="old")[0], 303)
+        self.assertIn("old", heads())
+        self.assertIn(name, self.get("/madfuse/", "alice")[1])
+        self.q.data["jobs"] = kept
         self.assertIn("MadFuse benchmarks", self.get("/madfuse/", "alice")[1])
         # its repository is private: anyone may read its name, and no page of it
         for page in (self.request("GET", "/")[2].decode(), self.get("/queue/help", "alice")[1]):

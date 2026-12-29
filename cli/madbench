@@ -23,7 +23,9 @@
                                                         stops working, for nodes still running too
     madbench rerun JOB INSTANCE... | --node=NODE        hand instances out again (their results thrown away)
     madbench note JOB TEXT / madbench label JOB TEXT    change a job's note or label
-    madbench report PACKAGE TITLE JOB[:LABEL]...        make a report of runs, the first one first
+    madbench report PACKAGE TITLE JOB[/CONFIG][:LABEL]...
+                                                        make a report of runs, the first one first; CONFIG takes
+                                                        one configuration of a run that has several
     madbench open JOB                                   the address of a job's report
     madbench upload DIR NAME                            upload result folders made by hand (MadNLP's run.jl) as a
                                                         run of its own, NAME: lowercase letters, digits and -
@@ -463,11 +465,12 @@ def cmd_note(args, field="note"):
 
 def cmd_report(args):
     if len(args) < 3:
-        die("madbench report PACKAGE TITLE JOB[:LABEL]...")
+        die("madbench report PACKAGE TITLE JOB[/CONFIG][:LABEL]...")
     runs = []
     for a in args[2:]:
-        jid, _, label = a.partition(":")
-        runs.append({"job": int(jid), "label": label} if label else int(jid))
+        what, _, label = a.partition(":")
+        jid, _, config = what.partition("/")
+        runs.append({"job": int(jid), **({"config": config} if config else {}), **({"label": label} if label else {})} if config or label else int(jid))
     body = {"title": args[1], "runs": runs}
     if args[0] != "madnlp":
         body["project"] = args[0]
