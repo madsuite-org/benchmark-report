@@ -1244,10 +1244,11 @@ class TestServer(Base):
         refusals marked and not tried again, and nothing but the name where anyone may read."""
         self.cfg.uploads = os.path.join(self.dir, "up"); os.makedirs(self.cfg.uploads)
         post = lambda data: self.call_api("POST", "/queue/api/jobs", {"project": "madfuse", "external": True, "master": True} | data, token="tok-alice")
-        for bad in ({"devices": "cpu"}, {"devices": "cpu,cuda"}, {"config": "highs"}, {"sets": "cutest"}, {"options": "tol=1"}):
+        for bad in ({"devices": "cpu"}, {"devices": "cpu,cuda"}, {"config": "highs"}, {"sets": "netlib"}, {"options": "tol=1"}):
             self.assertEqual(post(bad)[0], 400, bad)
         code, named = post({"sets": "mittelmann"}); self.assertEqual(code, 201, named)          # a set run only when named
         self.assertEqual(next(x for x in self.q.data["jobs"] if x["id"] == named["id"])["sets"], "mittelmann")
+        self.assertEqual(post({"sets": "cutest"})[0], 201)
         code, job = post({"config": "default,tuned,madnlp,condensed", "options": "", "devices": "cuda"})
         self.assertEqual(code, 201, job)
         j = next(x for x in self.q.data["jobs"] if x["id"] == job["id"])
