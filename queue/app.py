@@ -164,7 +164,7 @@ SIDES = {
                    "netlib,mm,miplib", {"netlib", "mm", "miplib", "smoke"}, "ipm", solverpages, {"default", "highs"},
                    "LP and QP interior point solver: solve times, iterations and failures, with HiGHS as the reference"),
     "madfuse": Side("madfuse", "MadFuse", "madsuite-org/MadFuse.jl", "https://github.com/madsuite-org/MadFuse.jl", "main",
-                    "acopf,cops", {"acopf", "cops", "smoke"}, "fuse", solverpages, {"default", "tuned", "madnlp", "condensed"},
+                    "acopf,cops", {"acopf", "cops", "mittelmann", "smoke"}, "fuse", solverpages, {"default", "tuned", "madnlp", "condensed"},
                     devices=("cuda",), private=True),
 }
 
