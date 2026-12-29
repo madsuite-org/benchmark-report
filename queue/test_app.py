@@ -1109,7 +1109,7 @@ class TestServer(Base):
         page = self.request("GET", "/queue/help", headers={"Cookie": f"s={app.new_session(self.cfg, 'alice')}"})[2].decode()
         self.assertIn("/queue/install.sh | sh", page); self.assertIn(">Copy</button>", page)
         listed = self.call_api("GET", "/queue/api/packages", token="tok-alice")[1]["packages"]
-        self.assertEqual([p["key"] for p in listed], ["madnlp", "examodels", "madipm"])
+        self.assertEqual([p["key"] for p in listed], ["madnlp", "examodels", "madipm", "madfuse"])
         # the tool itself, against this server
         exe = os.path.join(self.dir, "madbench"); open(exe, "wb").write(tool); os.chmod(exe, 0o755)
         env = dict(os.environ, BENCHMARK_SITE=f"http://127.0.0.1:{self.port}", BENCHMARK_TOKEN="tok-alice",
@@ -1124,6 +1124,11 @@ class TestServer(Base):
         j = next(x for x in self.q.data["jobs"] if x["id"] == jid)
         self.assertEqual((j["project"], j["config"], j["purpose"]), ("madipm", "default,highs", "a test"))
         out = run("status", str(jid)); self.assertIn(f"job {jid} (madipm): running", out.stdout)
+        # a package on GPUs alone gets its device by default, and its nodes are its own repository's to start
+        out = run("new", "madfuse", "main", "--note=a test"); self.assertEqual(out.returncode, 0, out.stderr)
+        fuse = re.search(r"job (\d+)", out.stdout)[1]
+        self.assertEqual(next(x for x in self.q.data["jobs"] if x["id"] == int(fuse))["devices"], "cuda")
+        out = run("up", fuse); self.assertNotEqual(out.returncode, 0); self.assertIn("private repository", out.stderr + out.stdout)
         out = run("jobs", "madipm"); self.assertIn(f"{jid:5} madipm", out.stdout)
         out = run("report", "madipm", "first", f"{jid}:main"); self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn("/madipm/report-", out.stdout)
@@ -1214,6 +1219,47 @@ class TestServer(Base):
         code, page = self.get(f"/madipm/report-{made['id']}/", "alice")
         self.assertEqual(code, 200); self.assertIn(">HiGHS</th>", page)
         self.assertIn("/madipm/", self.request("GET", "/")[2].decode())                # on the landing page
+
+    def test_madfuse_jobs_and_pages(self):
+        """MadFuse's benchmark: on GPUs alone, several configurations of the solver with MadNLP beside them,
+        refusals marked and not tried again, and nothing but the name where anyone may read."""
+        self.cfg.uploads = os.path.join(self.dir, "up"); os.makedirs(self.cfg.uploads)
+        post = lambda data: self.call_api("POST", "/queue/api/jobs", {"project": "madfuse", "external": True, "master": True} | data, token="tok-alice")
+        for bad in ({"devices": "cpu"}, {"devices": "cpu,cuda"}, {"config": "highs"}, {"sets": "cutest"}, {"options": "tol=1"}):
+            self.assertEqual(post(bad)[0], 400, bad)
+        code, job = post({"config": "default,tuned,madnlp", "options": "", "devices": "cuda"})
+        self.assertEqual(code, 201, job)
+        j = next(x for x in self.q.data["jobs"] if x["id"] == job["id"])
+        self.assertEqual((j["devices"], j["sets"], j["config"]), ("cuda", "acopf,cops", "default,tuned,madnlp"))
+        self.assertTrue(app.folder(j).startswith("fuse-x"))
+        head = "case,status,iters,nvar,ncon,nnzj,nnzh,obj,primal_feas,dual_feas,t_total\n"
+        files = {}
+        for config, row in (("default", "henon_10,-102,0,81,0,0,900,NaN,NaN,NaN,NaN"), ("tuned", "henon_10,1,9,81,0,0,900,7.2,1e-9,1e-9,0.1"),
+                            ("madnlp", "henon_10,1,9,81,0,0,900,7.2,1e-9,1e-9,0.2")):
+            files[f"G/cops_{config}.csv"] = head + row + "\n"
+            files[f"G/cops_{config}.csv.meta.toml"] = 'device = "cuda"\nhost = "n1"\ngpu_name = "GPU"\n'
+        body = self.make_tar(files)
+        code, _, out = self.request("POST", f"/queue/api/jobs/{job['id']}/files?node=n&state=running&host=n1", body,
+                                    {"Authorization": "Bearer " + job["token"], "Content-Length": str(len(body))})
+        self.assertEqual(code, 200, out)
+        self.assertFalse(j.get("failed_on"))                                       # a refusal is no machine's failure
+        page = self.get(f"/madfuse/{app.folder(j)}/", "alice")[1]
+        for name in ("MadFuse", "MadFuse (tuned)", "MadNLP"):
+            self.assertIn(f">{name}</th>", page)
+        page = self.get(f"/madfuse/{app.folder(j)}/cops.html", "alice")[1]
+        self.assertIn('<td class="l fail" title="status -102">r</td>', page); self.assertIn("r refused", page)
+        code, made = self.call_api("POST", "/queue/api/reports", {"title": "t", "project": "madfuse", "runs": [{"job": job["id"], "label": "main"}]}, token="tok-alice")
+        self.assertEqual(code, 201, made)
+        page = self.get(f"/madfuse/report-{made['id']}/", "alice")[1]
+        for name in ("main", "main (tuned)", "MadNLP"):
+            self.assertIn(f">{name}</th>", page)
+        self.assertIn("MadFuse benchmarks", self.get("/madfuse/", "alice")[1])
+        # its repository is private: anyone may read its name, and no page of it
+        for page in (self.request("GET", "/")[2].decode(), self.get("/queue/help", "alice")[1]):
+            self.assertIn("/madfuse/", page); self.assertNotIn("MadFuse.jl", page)
+        for path in ("/madfuse/", f"/madfuse/{app.folder(j)}/", f"/madfuse/{app.folder(j)}/data/", f"/madfuse/report-{made['id']}/"):
+            page = self.request("GET", path)[2].decode()
+            self.assertIn("Sign in with GitHub", page); self.assertNotIn(app.folder(j), page); self.assertNotIn("MadFuse.jl", page)
 
     def test_ended_jobs_and_unfinished_instances(self):
         """Papaya, jobs 230-234: a job ends when its work is done though a node never said so; its nodes

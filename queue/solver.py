@@ -1,4 +1,4 @@
-"""The pages of a solver benchmark run by the app (MadIPM: https://benchmark.madsuite.org/madipm/), rendered
+"""The pages of a solver benchmark run by the app (MadIPM, MadFuse: https://benchmark.madsuite.org/madipm/), rendered
 on request from the result files in the uploads root (`<prefix>-x<id>-<target>/<machine>/<set>_<config>.csv`,
 the rows of MadNLPBenchmark.jl's format). Standard library only.
 
@@ -101,7 +101,7 @@ def sgm(times):
 
 def letter(r):
     s = r.get("status", "")
-    return ("ok" if s == "1" else "a" if s == "2" else "t" if s in ("-100", "7") else "i" if s == "6" else "e" if s == "-101" else "f")
+    return ("ok" if s == "1" else "a" if s == "2" else "t" if s in ("-100", "7") else "i" if s == "6" else "e" if s == "-101" else "r" if s == "-102" else "f")
 
 
 def name_of(config, labels):
@@ -201,7 +201,7 @@ def set_page(cols, set_):
     if not out:
         return '<p class="m">No results for this set yet.</p>'
     return ('<p class="m">nv, nc: variables, constraints. st: ok solved, a solved to the acceptable level, t time limit, i iteration limit, '
-            'e not run (the model was not built or the worker failed), f other failure. it: iterations. t: the solve time. inf: infeasibility.</p>'
+            'e not run (the model was not built or the worker failed), r refused (the solver does not take the model), f other failure. it: iterations. t: the solve time. inf: infeasibility.</p>'
             '<input id="filter" placeholder="Filter by name"><label class="only"><input id="failed" type="checkbox">Failures only</label>' + "".join(out))
 
 

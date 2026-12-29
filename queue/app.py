@@ -144,10 +144,15 @@ def settings_of(job):
 
 # The packages benchmarked here: MadNLP (cfg.repo, its reports at cfg.reports, built by the builder),
 # and the others the app renders itself, each at /<key> on the same site: ExaModels (exa.py, callback
-# times) and MadIPM (solver.py, solver results). A job is MadNLP's unless it says otherwise; a new
+# times), MadIPM and MadFuse (solver.py, solver results). A job is MadNLP's unless it says otherwise; a new
 # package is an entry here (Sungho: "later we will add others").
 class Side:
-    def __init__(self, key, name, repo, harness, default, sets, known, prefix, pages, configs, about):
+    """`devices`: what its jobs run on, the first by default. `private`: its repository is, so that the
+    landing page, which anyone may read, and the help page give its name alone; its harness, in the repository's
+    benchmark/, is run by that repository's runner/publish.sh and not by madbench up."""
+
+    def __init__(self, key, name, repo, harness, default, sets, known, prefix, pages, configs, about="", devices=("cpu", "cuda"), private=False):
+        self.devices, self.private = devices, private
         self.key, self.name, self.repo, self.harness, self.default = key, name, repo, harness, default
         self.sets, self.known, self.prefix, self.pages, self.configs, self.about = sets, known, prefix, pages, configs, about
 
@@ -158,6 +163,9 @@ SIDES = {
     "madipm": Side("madipm", "MadIPM", "madsuite-org/MadIPM.jl", "https://github.com/madsuite-org/MadIPMBenchmark.jl", "main",
                    "netlib,mm,miplib", {"netlib", "mm", "miplib", "smoke"}, "ipm", solverpages, {"default", "highs"},
                    "LP and QP interior point solver: solve times, iterations and failures, with HiGHS as the reference"),
+    "madfuse": Side("madfuse", "MadFuse", "madsuite-org/MadFuse.jl", "https://github.com/madsuite-org/MadFuse.jl", "main",
+                    "acopf,cops", {"acopf", "cops", "smoke"}, "fuse", solverpages, {"default", "tuned", "madnlp"},
+                    devices=("cuda",), private=True),
 }
 
 
@@ -1858,7 +1866,8 @@ shows them as runs and reports. It runs no benchmark itself: <b>a job runs on th
 hands out the instances, merges the results and builds the pages.</p>
 <ul>{"".join(f'<li><b>{e(n)}</b> ({e(a)}): <a href="https://github.com/{e(r)}">{e(r)}</a>, its harness <a href="{e(h)}#readme">{e(h.rsplit("/", 1)[1])}</a>, its runs and reports at <a href="{e(u)}/">{e(u)}/</a>.</li>'
            for n, a, u, r, h in [("MadNLP", "nonlinear programming solver: solve times, iterations and failures, with Ipopt as the reference", cfg.reports, cfg.repo, "https://github.com/madsuite-org/MadNLPBenchmark.jl")]
-                               + [(x.name, x.about, side_base(cfg, x), x.repo, x.harness) for x in SIDES.values()])}</ul>
+                               + [(x.name, x.about, side_base(cfg, x), x.repo, x.harness) for x in SIDES.values() if not x.private])
+           + "".join(f'<li><b>{e(x.name)}</b>: its runs and reports at <a href="{e(side_base(cfg, x))}/">{e(side_base(cfg, x))}/</a>.</li>' for x in SIDES.values() if x.private)}</ul>
 {install_card(cfg)}
 <h2>Who can use it</h2>
 <p>Any member of {org}, and anyone with write access to {e(cfg.repo)}, signs in with GitHub to see the runs and reports and to make
@@ -2499,24 +2508,26 @@ def origin_badge(title):
             '<span class="origin" title="a pull request from a fork">fork</span> ' if title.startswith("Fork:") else "")
 
 
-# what a configuration of a run is called in a column (MadIPM's runs: MadIPM and its reference)
-CONFIG_LABELS = {"highs": "HiGHS"}
+# what the reference solver among a run's configurations is called in a column (MadIPM's, MadFuse's)
+CONFIG_LABELS = {"highs": "HiGHS", "madnlp": "MadNLP"}
 
 
 def side_columns(side, runs, root_of, own=False):
     """The columns of a package's page for `runs` [(label, job)]. ExaModels: a run each. A solver: each
     run's configurations; on a run's own page labelled by configuration, in a report by the run's label,
-    the reference (HiGHS) once, the first run's."""
+    with the configuration where the run has several of its solver; the reference once, the first run's."""
     if side.pages is exa:
         return exa.Columns([(label, j, root_of(j)) for label, j in runs])
     cols, seen_ref = [], False
     for label, j in runs:
-        for config in (j.get("config") or "default").split(","):
+        configs = (j.get("config") or "default").split(",")
+        several = own or sum(c not in CONFIG_LABELS for c in configs) > 1
+        for config in configs:
             ref = config in CONFIG_LABELS
             if ref and seen_ref:
                 continue
             seen_ref |= ref
-            name = CONFIG_LABELS.get(config, side.name if own else label)
+            name = CONFIG_LABELS.get(config, (side.name if own else label) + (f" ({config})" if several and config != "default" else ""))
             cols.append((name, root_of(j), config))
     return solverpages.Columns(cols, tuple(side.sets.split(",")))
 
@@ -2557,8 +2568,10 @@ def side_dashboard(cfg, q, login, side):
         return (f'<tr><td><a class="trunc" href="report-{r["id"]}/">{e(r["title"])}</a></td><td class="l">{cols}</td><td class="l">{e(r.get("by", ""))}</td>'
                 f'<td class="l"><span class="state {"on" if state == "running" else "off"}">{state}</span></td><td>{when(r.get("created"))}</td></tr>')
     body = (f'<h1 class="h3">{e(side.name)} benchmarks</h1>'
-            f'<p class="m"><a href="https://github.com/{e(side.repo)}">{e(side.repo)}</a>: {e(side.about)}. Run with '
-            f'<a href="{e(side.harness)}#readme">{e(side.harness.rsplit("/", 1)[1])}</a>. A run\'s page shows the run alone; a report compares runs.</p>')
+            f'<p class="m"><a href="https://github.com/{e(side.repo)}">{e(side.repo)}</a>{": " + e(side.about) if side.about else ""}. Run with '
+            + (f'<a href="{e(side.harness)}/tree/{e(side.default)}/benchmark">its benchmark/</a>' if side.private else
+               f'<a href="{e(side.harness)}#readme">{e(side.harness.rsplit("/", 1)[1])}</a>') +
+            f'. A run\'s page shows the run alone; a report compares runs.</p>')
     body += '<h2>Reports</h2>' + ('<div class="wide"><table id="reports" class="table table-sm"><thead><tr><th>report</th><th class="l">columns</th>'
                                   '<th class="l">by</th><th class="l">state</th><th>made</th></tr></thead><tbody>' + "".join(map(report_row, reports)) + "</tbody></table></div>"
                                   if reports else '<p class="m">No reports yet.</p>')
@@ -2836,6 +2849,7 @@ def handler(cfg, q):
                 return reply(200, {"id": j["id"], "sha": j["sha"], "repository": repo_of(cfg, j), "state": j["state"], "project": j.get("project", "madnlp"),
                                    # the harness its nodes run, so that a node needs only the job file (madbench up)
                                    "harness_url": side_of(j).harness if is_side(j) else "https://github.com/madsuite-org/MadNLPBenchmark.jl",
+                                   **({"private": True} if is_side(j) and side_of(j).private else {}),
                                    **({"local": "true", "changes": j.get("changes", "")} if j.get("local") else {}),
                                    **({"pull": str(j["pr"])} if j.get("pr") else {}),
                                    "sets": j.get("sets", side_of(j).sets if is_side(j) else "acopf,cops,mittelmann,cutest"), "only": ",".join(j.get("only", [])), **settings_of(j),
@@ -2947,7 +2961,8 @@ def handler(cfg, q):
                 madnlp = {"key": "madnlp", "name": "MadNLP", "repo": cfg.repo, "harness": "https://github.com/madsuite-org/MadNLPBenchmark.jl",
                           "default_branch": "master", "sets": "acopf,cops,mittelmann,cutest", "configs": sorted(known_configs(cfg)), "url": cfg.reports + "/"}
                 return reply(200, {"packages": [madnlp] + [{"key": x.key, "name": x.name, "repo": x.repo, "harness": x.harness, "default_branch": x.default,
-                                                             "sets": x.sets, "configs": sorted(x.configs), "url": side_base(cfg, x) + "/"} for x in SIDES.values()]})
+                                                             "sets": x.sets, "configs": sorted(x.configs), "devices": list(x.devices), "private": x.private,
+                                                             "url": side_base(cfg, x) + "/"} for x in SIDES.values()]})
             if parts == ["jobs"] and method == "GET":
                 q.settle_all(cfg)
                 jobs = q.jobs("running") + sorted(q.jobs("waiting"), key=order) + list(reversed(q.jobs("finished", "failed", "cancelled", "skipped")))
@@ -2972,6 +2987,9 @@ def handler(cfg, q):
                     if not set(configs_) <= side.configs or settings["options"] or settings["harness"] or data.get("subset"):
                         return reply(400, {"error": f"A {side.name} job takes devices, sets, instances, note, label and a configuration of "
                                                     + ", ".join(sorted(side.configs)) + "."})
+                    settings["devices"] = settings["devices"] if data.get("devices") else ",".join(side.devices)
+                    if not set(settings["devices"].split(",")) <= set(side.devices):
+                        return reply(400, {"error": f"A {side.name} job runs on {' or '.join(side.devices)}: give \"devices\"."})
                     if not data.get("external"):
                         return reply(400, {"error": f"A {side.name} job runs where you start its nodes: create it with \"external\": true."})
                     # MadIPM's reference, HiGHS, runs beside it on the host unless a configuration is named

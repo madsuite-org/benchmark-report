@@ -53,7 +53,7 @@ API = SITE + "/queue/api"
 CONFIG = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "madbench")
 CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "madbench")
 # the flag of runner/publish.sh run that names the checkout of a job of local code, per package
-CHECKOUT_FLAG = {"madnlp": "--madnlp", "examodels": "--exa", "madipm": "--madipm"}
+CHECKOUT_FLAG = {"madnlp": "--madnlp", "examodels": "--exa", "madipm": "--madipm", "madfuse": "--madfuse"}
 
 
 def settings():
@@ -149,11 +149,12 @@ def cmd_new(args):
     if not pos:
         die("give the package: madbench new PACKAGE [REF] --note=TEXT (madbench packages lists them)")
     package, ref = pos[0], (pos[1] if len(pos) > 1 else "main")
-    if package not in packages():
+    about = packages().get(package)
+    if about is None:
         die(f"no package {package}; madbench packages lists them")
     if not o.get("note"):
         die("give --note: what the job is for")
-    body = {"external": True, "note": o["note"], "devices": o.get("devices", "cpu")}
+    body = {"external": True, "note": o["note"], "devices": o.get("devices") or about.get("devices", ["cpu"])[0]}
     if package != "madnlp":
         body["project"] = package
     if o.get("local"):
@@ -285,6 +286,8 @@ def cmd_up(args):
     site, _, tok = read_job(job)
     spec = call("GET", f"/jobs/{job}/spec", auth=tok)
     package = spec.get("project") or "madnlp"
+    if spec.get("private"):
+        die(f"{package}'s harness is in its private repository: start a node with benchmark/runner/publish.sh run --job-file={job_file(job)} from a checkout of it")
     if o.get("slurm"):
         return submit(job, int(o["slurm"]), o.get("sbatch") or settings().get("sbatch", ""), [a for a in args[1:] if not a.startswith(("--slurm", "--sbatch"))])
     # the job's spec names its harness (read with the job's own token: a node needs no GitHub token)
