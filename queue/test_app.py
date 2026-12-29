@@ -1213,6 +1213,7 @@ class TestServer(Base):
         code, page = self.get(f"/madipm/{app.folder(j)}/netlib.html", "alice")
         self.assertEqual(code, 200)
         self.assertIn('<template class="caserows">', page); self.assertIn("BLEND", page); self.assertIn(">i</td>", page)
+        self.assertIn("<h1>Workers</h1>", self.get(f"/madipm/{app.folder(j)}/workers.html", "alice")[1])
         code, made = self.call_api("POST", "/queue/api/reports", {"title": "MadIPM main", "project": "madipm", "runs": [job["id"]]}, token="tok-alice")
         self.assertEqual(code, 201, made)
         self.assertTrue(made["url"].endswith(f"/madipm/report-{made['id']}/"))
@@ -1232,6 +1233,13 @@ class TestServer(Base):
         j = next(x for x in self.q.data["jobs"] if x["id"] == job["id"])
         self.assertEqual((j["devices"], j["sets"], j["config"]), ("cuda", "acopf,cops", "default,tuned,madnlp"))
         self.assertTrue(app.folder(j).startswith("fuse-x"))
+        # its workers page, from the start and with a node setting up
+        self.assertIn("<h1>Workers</h1>", self.get(f"/madfuse/{app.folder(j)}/workers.html", "alice")[1])
+        body = self.make_tar({"job.log": "setting up\n", "nodes/n.log": "setting up\n"})
+        self.request("POST", f"/queue/api/jobs/{job['id']}/files?node=n&state=setup&host=node7", body,
+                     {"Authorization": "Bearer " + job["token"], "Content-Length": str(len(body))})
+        page = self.get(f"/madfuse/{app.folder(j)}/workers.html", "alice")[1]
+        self.assertIn("node7", page); self.assertIn("setting up", page)
         head = "case,status,iters,nvar,ncon,nnzj,nnzh,obj,primal_feas,dual_feas,t_total\n"
         files = {}
         for config, row in (("default", "henon_10,-102,0,81,0,0,900,NaN,NaN,NaN,NaN"), ("tuned", "henon_10,1,9,81,0,0,900,7.2,1e-9,1e-9,0.1"),

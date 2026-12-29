@@ -169,6 +169,10 @@ SIDES = {
 }
 
 
+# what the folder of a job run elsewhere starts with, for every package
+JOB_FOLDERS = ("run-x", *(f"{s.prefix}-x" for s in SIDES.values()))
+
+
 def side_of(j):
     return SIDES.get((j or {}).get("project", ""))
 
@@ -955,7 +959,7 @@ class Builder:
 def live_dir(cfg, name):
     """Where the live files of report folder `name` are: uploads and external jobs in the uploads
     root, the runs of the app's machines in the live root. "" if not set up."""
-    root = cfg.uploads if name.startswith(("run-up-", "run-x", "exa-x")) else cfg.live_local
+    root = cfg.uploads if name.startswith(("run-up-", *JOB_FOLDERS)) else cfg.live_local
     return os.path.join(root, name) if root else ""
 
 
@@ -2357,7 +2361,7 @@ def workers_page(cfg, login, name, q=None, view=None):
     else:
         note = ""
     body = f'<h1>Workers</h1><p class="m">Read live from the run, every few seconds. <a href="./">Back to the report</a></p>{note}'
-    j = job_of(q, name) if q is not None and name.startswith(("run-x", "exa-x")) else None
+    j = job_of(q, name) if q is not None and name.startswith(JOB_FOLDERS) else None
     body += nodes_table(j) if j else ""
     view = view or {}
     want_node, want_log = (view.get("node") or [""])[0], (view.get("log") or [""])[0]
