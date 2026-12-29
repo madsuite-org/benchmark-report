@@ -19,6 +19,8 @@
     madbench down JOB                                   stop this machine's nodes of the job, and cancel the
                                                         batch jobs madbench submitted for it (by their ids only)
     madbench cancel JOB                                 cancel a job
+    madbench token JOB                                  replace the job's token (one that leaked); the old one
+                                                        stops working, for nodes still running too
     madbench rerun JOB INSTANCE... | --node=NODE        hand instances out again (their results thrown away)
     madbench note JOB TEXT / madbench label JOB TEXT    change a job's note or label
     madbench report PACKAGE TITLE JOB[:LABEL]...        make a report of runs, the first one first
@@ -439,6 +441,14 @@ def cmd_cancel(args):
     print(f"job {j['id']}: {j['state']}")
 
 
+def cmd_token(args):
+    out = call("POST", f"/jobs/{int(args[0])}/token", {})
+    os.makedirs(CONFIG, mode=0o700, exist_ok=True)
+    with os.fdopen(os.open(job_file(out["id"]), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        f.write(f"{SITE} {out['id']} {out['token']}\n")
+    print(f"job {out['id']}: its old token no longer works; the new one is in {job_file(out['id'])}")
+
+
 def cmd_rerun(args):
     o, pos = opts(args, {"node"})
     body = {"node": o["node"]} if o.get("node") else {"instances": pos[1:]}
@@ -487,7 +497,7 @@ def cmd_open(args):
 
 
 COMMANDS = {"packages": cmd_packages, "new": cmd_new, "jobs": cmd_jobs, "status": cmd_status, "up": cmd_up, "down": cmd_down,
-            "cancel": cmd_cancel, "rerun": cmd_rerun, "note": cmd_note, "label": lambda a: cmd_note(a, "label"),
+            "cancel": cmd_cancel, "token": cmd_token, "rerun": cmd_rerun, "note": cmd_note, "label": lambda a: cmd_note(a, "label"),
             "report": cmd_report, "open": cmd_open, "config": cmd_config, "upload": cmd_upload}
 
 

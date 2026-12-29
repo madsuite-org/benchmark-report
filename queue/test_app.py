@@ -1128,6 +1128,14 @@ class TestServer(Base):
         out = run("new", "madfuse", "main", "--note=a test"); self.assertEqual(out.returncode, 0, out.stderr)
         fuse = re.search(r"job (\d+)", out.stdout)[1]
         self.assertEqual(next(x for x in self.q.data["jobs"] if x["id"] == int(fuse))["devices"], "cuda")
+        # a token that leaked is replaced: the old one opens nothing, the new job file works
+        file = os.path.join(self.dir, "cfg", "madbench", f"job-{fuse}"); old = open(file).read().split()[2]
+        spec = lambda t: self.request("GET", f"/queue/api/jobs/{fuse}/spec", headers={"Authorization": "Bearer " + t})[0]
+        self.assertEqual(spec(old), 200)
+        out = run("token", fuse); self.assertEqual(out.returncode, 0, out.stderr)
+        new = open(file).read().split()[2]
+        self.assertNotIn(new, out.stdout); self.assertEqual((spec(old), spec(new)), (401, 200)); self.assertEqual(os.stat(file).st_mode & 0o777, 0o600)
+        self.assertEqual(self.call_api("POST", f"/queue/api/jobs/{fuse}/token", {}, token="tok-eve")[0], 403)
         out = run("up", fuse); self.assertNotEqual(out.returncode, 0); self.assertIn("private repository", out.stderr + out.stdout)
         out = run("jobs", "madipm"); self.assertIn(f"{jid:5} madipm", out.stdout)
         out = run("report", "madipm", "first", f"{jid}:main"); self.assertEqual(out.returncode, 0, out.stderr)

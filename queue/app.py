@@ -1860,6 +1860,7 @@ def help_page(cfg, login):
             "create a job (what madbench new does; \"project\" names a package other than MadNLP); answers its number and its token"),
            ("GET packages", "the packages benchmarked: repository, harness, sets, configurations, address"),
            ("POST jobs/&lt;id&gt;/cancel, …/note, …/label, …/reopen", "cancel a job; change its note or label; run a failed job again, keeping its results"),
+           ("POST jobs/&lt;id&gt;/token", "replace a job's token, for one that leaked: answers the new one, and the old one stops working"),
            ('GET reports, POST reports {"title", "runs": [JOB, {"job": JOB, "label": "..."}]}', "list or make reports: the first run is the first column; up to 12"),
            ("GET, PATCH, DELETE reports/&lt;id&gt;", "read, change (title, runs) or delete a report"),
            ("GET suspects?device=cpu|cuda", "the usual suspects: of the finished full runs, each configuration ranked by instances solved, what the best quarter of them failed at least once")]
@@ -3089,6 +3090,19 @@ def handler(cfg, q):
                 if j.get("external"):
                     write_run_json(cfg, j)
                 return reply(200, public(cfg, j))
+            if len(parts) == 3 and parts[0] == "jobs" and parts[2] == "token" and method == "POST":
+                # a new token for a job run elsewhere, the old one no longer valid: for one that leaked. Its
+                # nodes still running hold the old one and stop reaching the site
+                j = find(parts[1])
+                if j is None or not j.get("external"):
+                    return reply(404, {"error": "There is no such job run elsewhere."})
+                if j["by"].lower() != login.lower() and permission != "admin":
+                    return reply(403, {"error": "Only who started the job can replace its token."})
+                fresh = secrets.token_urlsafe(32)
+                with q.changed:
+                    j["token_hash"] = hashlib.sha256(fresh.encode()).hexdigest()
+                    q.save()
+                return reply(200, public(cfg, j) | {"token": fresh})
             if len(parts) == 3 and parts[0] == "jobs" and parts[2] == "reopen" and method == "POST":
                 # a job run elsewhere that ended failed (its nodes could not set up) runs again: new
                 # nodes carry on with what it has
