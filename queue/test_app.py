@@ -191,6 +191,16 @@ class TestQueue(Base):
         self.assertIn("no configuration", app.settings_problem(self.cfg, {**app.DEFAULTS, "config": "nope"}))
         self.assertIsNone(app.settings_problem(self.cfg, {**app.DEFAULTS, "options": "linear_solver=X"}))
         self.assertIsNone(app.settings_problem(self.cfg, {**app.DEFAULTS, "options": "linear_solver=X", "harness": "exp"}))
+        # the copy follows the harness's main, and stays as it is when that cannot be read or is not a list
+        main = os.path.join(self.dir, "main.toml")
+        open(main, "w").write('[configurations.cpu]\nnames = ["default", "ipopt", "added"]\n')
+        self.cfg.harness_url = "file://" + main
+        self.assertIsNone(app.settings_problem(self.cfg, {**app.DEFAULTS, "config": "added"}))
+        self.assertIn("added", open(path).read())
+        for broken in ("not toml [", "x = 1\n", None):
+            os.remove(main) if broken is None else open(main, "w").write(broken)
+            app.HARNESS_ASKED.clear()
+            self.assertEqual(app.known_configs(self.cfg), {"default", "ipopt", "added"}, broken)
 
     def test_jobs_with_settings_get_reports_of_their_own(self):
         self.q.add_pr(7, "alice")

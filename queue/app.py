@@ -64,6 +64,8 @@ class Config:
         self.nodes = [{"name": str(n["name"]), "remote": str(n["remote"]), "live": str(n.get("live", self.live))} for n in nodes]
         # the harness's list of configurations and options (configs.toml), to check a job's before it runs
         self.harness_configs = env.get("QUEUE_HARNESS_CONFIGS", "")
+        # where the app's copy of it is refreshed from: jobs run the harness's main
+        self.harness_url = env.get("QUEUE_HARNESS_URL", "https://raw.githubusercontent.com/madsuite-org/MadNLPBenchmark.jl/main/configs.toml") if self.harness_configs else ""
         # where uploaded results become reports: a directory whose run-up-* folders the builder sees
         self.uploads = env.get("QUEUE_UPLOADS", "")
         self.upload_limit = int(env.get("QUEUE_UPLOAD_LIMIT", str(512 << 20)))   # the live folder on the remote
@@ -195,14 +197,40 @@ def reports_of(cfg, j):
     return side_base(cfg, side_of(j)) if is_side(j) else cfg.reports
 
 
+HARNESS_ASKED = {}       # when each copy of configs.toml was last refreshed, or tried
+
+
+def harness_configs(cfg):
+    """The names of the configurations in the harness's configs.toml, or None without it. The app's copy
+    is refreshed from the harness's main when it is needed, at most every ten minutes; the last good
+    copy stays if that fails."""
+    import tomllib
+    path = cfg.harness_configs
+    if not path:
+        return None
+    names = lambda known: set().union(*(set(c.get("names", [])) for c in known.get("configurations", {}).values()))
+    if getattr(cfg, "harness_url", "") and time.time() - HARNESS_ASKED.get(path, 0) > 600:
+        HARNESS_ASKED[path] = time.time()
+        try:
+            with urllib.request.urlopen(cfg.harness_url, timeout=5) as answer:
+                text = answer.read(1 << 20)
+            if names(tomllib.loads(text.decode())):
+                tmp = f"{path}.{threading.get_ident()}.new"
+                with open(tmp, "wb") as f:
+                    f.write(text)
+                os.replace(tmp, path)
+        except (OSError, ValueError, AttributeError, TypeError) as err:
+            print("configs.toml not refreshed:", err, flush=True)
+    try:
+        with open(path, "rb") as f:
+            return names(tomllib.load(f)) or None
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+
+
 def known_configs(cfg):
     """MadNLP's configurations, from the harness's configs.toml where the server has it."""
-    try:
-        import tomllib
-        known = tomllib.load(open(cfg.harness_configs, "rb"))
-        return set().union(*(set(c.get("names", [])) for c in known.get("configurations", {}).values()))
-    except (OSError, ValueError, TypeError):
-        return {"default"}
+    return harness_configs(cfg) or {"default"}
 
 
 def settings_problem(cfg, settings):
@@ -227,16 +255,9 @@ def settings_problem(cfg, settings):
         names = [pair.split("=", 1)[0] for pair in pairs]
         if any("=" not in pair or not pair.split("=", 1)[1] for pair in pairs) or len(set(names)) != len(names):
             return "Options are name=value pairs, each name once."
-    if not h and cfg.harness_configs:
-        try:
-            import tomllib
-            known = tomllib.load(open(cfg.harness_configs, "rb"))
-        except (OSError, ValueError):
-            known = None
-        if known:
-            configs = set().union(*(set(c.get("names", [])) for c in known.get("configurations", {}).values()))
-            if settings["config"] not in configs:
-                return f"There is no configuration {settings['config']}."
+    configs = None if h else harness_configs(cfg)
+    if configs and settings["config"] not in configs:
+        return f"There is no configuration {settings['config']}."
     # option names are checked by the harness when a node starts, against the MadNLP it runs: a
     # list kept here would lag behind every new option
     return None
@@ -2722,13 +2743,7 @@ def job_page(cfg, q, login, j):
 
 def configs_list(cfg):
     """The configurations the harness has, as suggestions for the field."""
-    try:
-        import tomllib
-        known = tomllib.load(open(cfg.harness_configs, "rb"))
-        names = sorted(set().union(*(set(c.get("names", [])) for c in known.get("configurations", {}).values())))
-    except (OSError, ValueError, TypeError):
-        names = ["default"]
-    return '<datalist id="configs">' + "".join(f'<option value="{html.escape(n)}">' for n in names) + "</datalist>"
+    return '<datalist id="configs">' + "".join(f'<option value="{html.escape(n)}">' for n in sorted(known_configs(cfg))) + "</datalist>"
 
 
 def node_select(cfg):
