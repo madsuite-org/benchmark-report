@@ -1255,6 +1255,7 @@ class TestServer(Base):
         code, named = post({"sets": "mittelmann"}); self.assertEqual(code, 201, named)          # a set run only when named
         self.assertEqual(next(x for x in self.q.data["jobs"] if x["id"] == named["id"])["sets"], "mittelmann")
         self.assertEqual(post({"sets": "cutest"})[0], 201)
+        self.assertEqual(post({"config": "default,condensed,shifted,madnlp"})[0], 201)
         code, job = post({"config": "default,tuned,madnlp,condensed", "options": "", "devices": "cuda"})
         self.assertEqual(code, 201, job)
         j = next(x for x in self.q.data["jobs"] if x["id"] == job["id"])
