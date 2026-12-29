@@ -20,9 +20,17 @@ git -C "$C" fetch -q origin main || exit 1
 git -C "$C" merge-base --is-ancestor "$sha" origin/main || { say "$sha is not on main"; exit 1; }
 git -C $B/archive fetch -q origin
 
+# whether the pages the builder makes are the same at commit $1 as at the commit it last completed: only
+# what it does not read changed. It then goes on as it is, without its rebuild of every page, which takes
+# longer (over 10 min on 2026-12-29) than systemd gives this deploy
+same_builder() {
+  local built; built=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["commit"])' "$SITE/version.json" 2>/dev/null)
+  [[ "$built" =~ ^[0-9a-f]{40}$ ]] && git -C "$C" diff --quiet "$built" "$1" -- . ':!queue' ':!cli' ':!deploy' ':!test' ':!.github' ':!README.md' 2>/dev/null
+}
 activate() {
   local before; before=$(git -C "$C" rev-parse HEAD)
-  git -C "$C" checkout -q --detach "$1" && sudo -n /usr/bin/systemctl restart benchmark-report.service || return 1
+  git -C "$C" checkout -q --detach "$1" || return 1
+  same_builder "$1" || sudo -n /usr/bin/systemctl restart benchmark-report.service || return 1
   # restarting the app drops a running job's connection, which stops the job: only when its code
   # changed, and never during a job (benchmark-queue-restart applies it when no job is running)
   git -C "$C" diff --quiet "$before" "$1" -- queue || touch "$B/deploy/queue-restart-pending"
@@ -30,6 +38,7 @@ activate() {
 # the new code rebuilds every report page before it reports complete, which grows with the runs kept:
 # wait up to 20 min (5 min was too short on 2026-11-27, with the day's many runs)
 ready() {
+  same_builder "$1" && return 0
   for _ in $(seq 1 240); do
     python3 - "$SITE/version.json" "$1" <<'P' && [ "$(curl -s -m 10 -o /dev/null -w '%{http_code}' --resolve benchmark.madsuite.org:443:127.0.0.1 https://benchmark.madsuite.org/madnlp/)" = 200 ] && return 0
 import json, sys
@@ -46,7 +55,10 @@ P
 
 if activate "$sha" && ready "$sha"; then
   echo "$sha" > "$PIN"; report ok "$sha"; say "deployed $sha"
-  [ "${DEPLOY_ROUND:-1}" -lt 3 ] && DEPLOY_ROUND=$(( ${DEPLOY_ROUND:-1} + 1 )) DEPLOY_QUICK=1 exec "${DEPLOY_LAUNCHER:?}"
+  # GitHub's list of runs can lag, so that the commit found was not the newest: the launcher looks once
+  # more, and for a few minutes where main is ahead of what was deployed
+  quick=1; git -C "$C" fetch -q origin main; [ "$(git -C "$C" rev-parse origin/main)" = "$sha" ] || quick=""
+  [ "${DEPLOY_ROUND:-1}" -lt 3 ] && DEPLOY_ROUND=$(( ${DEPLOY_ROUND:-1} + 1 )) DEPLOY_QUICK=$quick exec "${DEPLOY_LAUNCHER:?}"
   exit 0
 fi
 say "$sha did not come up, rolling back"
