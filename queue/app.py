@@ -1239,7 +1239,7 @@ def note_failures(cfg, q, j, node, target, r, lines):
         device = j.get("devices", "cpu")
     failed_on, fixed = j.setdefault("failed_on", {}), set()
     prov = load_provenance(cfg, j)
-    streak, bad_since = j.setdefault("streak", {}), j.setdefault("bad_since", {})
+    streak, bad_since = j.setdefault("failing", {}), j.setdefault("bad_since", {})
     requeued = set(j.get("requeue", []))
     now = time.time()                # to the fraction: what came before a node's first failure is kept
     for line in lines[1:]:
@@ -1264,10 +1264,12 @@ def note_failures(cfg, q, j, node, target, r, lines):
                     instance_failures = j.setdefault("instance_failures", [])
                     key in instance_failures or instance_failures.append(key)
                 else:
-                    streak[node] = streak.get(node, 0) + 1
+                    # instances, not rows: one that cannot be built fails in every configuration
+                    case = f"{r[2]}/{f[0]}"
+                    case in streak.setdefault(node, []) or streak[node].append(case)
                     bad_since.setdefault(node, now)
             else:
-                streak[node] = 0
+                streak[node] = []
         if f[1] in MACHINE_FAILURES:
             failed_on[f"{device}/{r[2]}/{f[0]}/{r[3]}"] = node
             # a retry that failed again lets go of the instance, for another node to try
@@ -1279,7 +1281,7 @@ def note_failures(cfg, q, j, node, target, r, lines):
             fixed.add(f[0])
     j["requeue"] = sorted(requeued)
     save_provenance(cfg, j, prov)
-    if streak.get(node, 0) >= QUARANTINE_AFTER and j["nodes"].get(node, {}).get("state") != "quarantined":
+    if len(streak.get(node, [])) >= QUARANTINE_AFTER and j["nodes"].get(node, {}).get("state") != "quarantined":
         quarantine(cfg, q, j, node)
     if not fixed:
         return

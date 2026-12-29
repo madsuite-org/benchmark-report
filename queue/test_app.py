@@ -721,6 +721,12 @@ class TestServer(Base):
         def ask(what, body):
             raw = json.dumps(body).encode()
             return json.loads(self.request("POST", f"/queue/api/jobs/{jid}/{what}", raw, {"Authorization": "Bearer " + tok, "Content-Length": str(len(raw))})[2])
+        # an instance that cannot be built fails in every configuration: one failure, not three
+        files = {f"G/cops_{c}.csv{x}": t for c in ("default", "tuned", "madnlp") for x, t in (("", head + "u,-101,0\n"), (".meta.toml", meta))}
+        body = self.make_tar(files)
+        out = json.loads(self.request("POST", f"/queue/api/jobs/{jid}/files?node=fine&state=running&host=hfine", body,
+                                      {"Authorization": "Bearer " + tok, "Content-Length": str(len(body))})[2])
+        self.assertFalse(out["quarantined"]); self.assertEqual(j["failing"]["fine"], ["cops/u"])
         send("good", "ok1,1,5\n")
         send("bad", "w,1,9\n")                                                    # fine at first
         out = send("bad", "w,1,9\nx,-101,0\ny,-101,0\n")
@@ -1103,7 +1109,7 @@ class TestServer(Base):
         send("c", "Y2,-101,0\n")
         for n in "abc":
             self.assertNotEqual(j["nodes"][n].get("state"), "quarantined")
-        self.assertEqual(j["streak"].get("b", 0) + j["streak"].get("c", 0), 0)               # nor held against b and c
+        self.assertEqual(j["failing"].get("b", []) + j["failing"].get("c", []), [])              # nor held against b and c
         self.assertNotIn("case", ask({"node": "d", "device": "cpu"}))                          # nothing left to try
 
     def test_madbench(self):
