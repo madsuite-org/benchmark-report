@@ -1288,6 +1288,11 @@ class TestServer(Base):
         page = self.get(f"/madfuse/report-{made['id']}/", "alice")[1]
         for name in ("main", "main (tuned)", "again", "again (tuned)", "MadNLP", "MadNLP (condensed)"):   # each reference once
             self.assertEqual(page.count(f">{name}</th>"), 1, name)
+        # MadNLP's default is not what these configurations are compared with (Sungho): a table of its own
+        for path in ("", "cops.html"):
+            tables = self.get(f"/madfuse/{app.folder(j)}/{path}", "alice")[1].split("<table")[1:]
+            self.assertEqual([[n for n in ("MadFuse", "MadFuse (tuned)", "MadNLP", "MadNLP (condensed)") if f">{n}</th>" in t] for t in tables],
+                             [["MadFuse", "MadFuse (tuned)", "MadNLP (condensed)"], ["MadNLP"]], path)
         # a column is one configuration of a run, chosen when the report is made or on its page
         report = lambda runs: self.call_api("POST", "/queue/api/reports", {"title": "t", "project": "madfuse", "runs": runs}, token="tok-alice")
         self.assertEqual(report([{"job": job["id"], "config": "nope"}])[0], 400)

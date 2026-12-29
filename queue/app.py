@@ -151,10 +151,11 @@ def settings_of(job):
 class Side:
     """`devices`: what its jobs run on, the first by default. `private`: its repository is, so that the
     landing page, which anyone may read, and the help page give its name alone; its harness, in the repository's
-    benchmark/, is run by that repository's runner/publish.sh and not by madbench up."""
+    benchmark/, is run by that repository's runner/publish.sh and not by madbench up. `apart`: groups of
+    configurations never compared with each other."""
 
-    def __init__(self, key, name, repo, harness, default, sets, known, prefix, pages, configs, about="", devices=("cpu", "cuda"), private=False):
-        self.devices, self.private = devices, private
+    def __init__(self, key, name, repo, harness, default, sets, known, prefix, pages, configs, about="", devices=("cpu", "cuda"), private=False, apart=()):
+        self.devices, self.private, self.apart = devices, private, apart
         self.key, self.name, self.repo, self.harness, self.default = key, name, repo, harness, default
         self.sets, self.known, self.prefix, self.pages, self.configs, self.about = sets, known, prefix, pages, configs, about
 
@@ -167,7 +168,7 @@ SIDES = {
                    "LP and QP interior point solver: solve times, iterations and failures, with HiGHS as the reference"),
     "madfuse": Side("madfuse", "MadFuse", "madsuite-org/MadFuse.jl", "https://github.com/madsuite-org/MadFuse.jl", "main",
                     "acopf,cops", {"acopf", "cops", "mittelmann", "cutest", "smoke"}, "fuse", solverpages, {"default", "tuned", "madnlp", "condensed"},
-                    devices=("cuda",), private=True),
+                    devices=("cuda",), private=True, apart=(("default", "tuned", "condensed"), ("shifted", "madnlp"))),
 }
 
 
@@ -2649,7 +2650,7 @@ def side_columns(side, runs, root_of, own=False):
             seen.add(config)
             name = CONFIG_LABELS.get(config, (side.name if own else label) + (f" ({config})" if several and config != "default" else ""))
             cols.append((name, root_of(j), config))
-    return solverpages.Columns(cols, tuple(side.sets.split(",")))
+    return solverpages.Columns(cols, tuple(side.sets.split(",")), side.apart)
 
 
 def side_commit(side, j):

@@ -110,16 +110,27 @@ def name_of(config, labels):
 
 class Columns:
     """The columns of a page: `(label, root, config)` each, a run's configuration; the first is what the
-    others' ratios are to."""
+    others' ratios are to. `apart`: groups of configurations that are not to be compared with each other
+    (Sungho): the columns of each are in tables of their own, over instances and ratios of their own."""
 
-    def __init__(self, cols, sets_order=()):
-        self.cols = cols
+    def __init__(self, cols, sets_order=(), apart=()):
+        self.cols, self.apart = cols, apart
         self.res = {root: results(root) for _, root, _ in cols}
         self.machines = []
         for r in self.res.values():
             self.machines += [m for m in r if m not in self.machines]
         found = {s for r in self.res.values() for files in r.values() for (s, _) in files}
         self.sets = sorted(found, key=lambda s: (sets_order.index(s) if s in sets_order else 99, s))
+
+    def parts(self):
+        """The columns that are compared with each other, a `Columns` for each group there is."""
+        group = lambda config: next((i for i, g in enumerate(self.apart) if config in g), -1)
+        out = []
+        for g in dict.fromkeys(group(c) for _, _, c in self.cols):
+            part = object.__new__(Columns)
+            part.__dict__.update(self.__dict__, cols=[x for x in self.cols if group(x[2]) == g])
+            out.append(part)
+        return out
 
     def rows(self, machine, set_):
         return [self.res[root].get(machine, {}).get((set_, config)) for _, root, config in self.cols]
@@ -130,10 +141,42 @@ class Columns:
         return sorted(set.intersection(*(set(r) for r in have))) if have else []
 
 
+def summary_table(cols, machine):
+    out = []
+    here = [i for i, c in enumerate(cols.cols) if any(cols.rows(machine, s)[i] is not None for s in cols.sets)]
+    if not here:
+        return ""
+    out.append('<div class="wide"><table class="table table-sm summary"><thead><tr><th rowspan="2">set</th>'
+               '<th rowspan="2" title="instances every column has a result for, out of all">instances</th>')
+    out.extend(f'<th colspan="3" class="g">{e(cols.cols[i][0])}</th>' for i in here)
+    out.append("</tr><tr>" + '<th class="g">solved</th><th>SGM (s)</th><th>×</th>' * len(here) + "</tr></thead><tbody>")
+    for set_ in cols.sets:
+        per = cols.rows(machine, set_)
+        if all(per[i] is None for i in here):
+            continue
+        common = cols.common(machine, set_)
+        total = len(set().union(*(set(p) for p in per if p is not None)))
+        out.append(f'<tr><td><a href="{e(set_)}.html">{e(set_)}</a></td><td>{len(common)}/{total}</td>')
+        first = None
+        for i in here:
+            rows = per[i]
+            if rows is None:
+                out.append('<td class="g"></td><td></td><td></td>')
+                continue
+            g = sgm([score(rows[k]) for k in common])
+            first = g if first is None else first
+            ratio = g / first if first and math.isfinite(g) else math.nan
+            out.append(f'<td class="g">{sum(solved(rows[k]) for k in common)}</td><td>{g:.2f}</td><td>{ratio:.2f}</td>' if common else
+                       '<td class="g">0</td><td>–</td><td>–</td>')
+        out.append("</tr>")
+    out.append("</tbody></table></div>")
+    return "".join(out)
+
+
 def summary_page(cols):
     if not cols.machines:
         return '<p class="m">No results yet: the nodes are setting up, or none has started.</p>'
-    out = []
+    out, parts = [], cols.parts()
     for machine in cols.machines:
         if all(all(p is None for p in cols.rows(machine, s)) for s in cols.sets):
             continue
@@ -141,63 +184,47 @@ def summary_page(cols):
         lines = sorted({machine_line(root, machine) for _, root, _ in cols.cols} - {""})
         if lines:
             out.append('<p class="m">' + "<br>".join(e(x) for x in lines) + "</p>")
-        here = [i for i, c in enumerate(cols.cols) if any(cols.rows(machine, s)[i] is not None for s in cols.sets)]
-        out.append('<div class="wide"><table class="table table-sm summary"><thead><tr><th rowspan="2">set</th>'
-                   '<th rowspan="2" title="instances every column has a result for, out of all">instances</th>')
-        out.extend(f'<th colspan="3" class="g">{e(cols.cols[i][0])}</th>' for i in here)
-        out.append("</tr><tr>" + '<th class="g">solved</th><th>SGM (s)</th><th>×</th>' * len(here) + "</tr></thead><tbody>")
-        for set_ in cols.sets:
-            per = cols.rows(machine, set_)
-            if all(per[i] is None for i in here):
-                continue
-            common = cols.common(machine, set_)
-            total = len(set().union(*(set(p) for p in per if p is not None)))
-            out.append(f'<tr><td><a href="{e(set_)}.html">{e(set_)}</a></td><td>{len(common)}/{total}</td>')
-            first = None
-            for i in here:
-                rows = per[i]
-                if rows is None:
-                    out.append('<td class="g"></td><td></td><td></td>')
-                    continue
-                g = sgm([score(rows[k]) for k in common])
-                first = g if first is None else first
-                ratio = g / first if first and math.isfinite(g) else math.nan
-                out.append(f'<td class="g">{sum(solved(rows[k]) for k in common)}</td><td>{g:.2f}</td><td>{ratio:.2f}</td>' if common else
-                           '<td class="g">0</td><td>–</td><td>–</td>')
-            out.append("</tr>")
-        out.append("</tbody></table></div>")
+        out.extend(summary_table(part, machine) for part in parts)
     out.append(f'<p class="m">Over the instances every column has a result for: solved, and the shifted geometric mean of the solve '
-               f'time (shift {SHIFT:g} s), a failure counting as the {WALL:g} s limit; × is the mean over the first column\'s.</p>')
+               f'time (shift {SHIFT:g} s), a failure counting as the {WALL:g} s limit; × is the mean over the first column\'s.'
+               + (" Solvers in different tables are not compared with each other." if len(parts) > 1 else "") + "</p>")
+    return "".join(out)
+
+
+def set_table(cols, machine, set_):
+    per = cols.rows(machine, set_)
+    have = [(i, rows) for i, rows in enumerate(per) if rows is not None]
+    if not have:
+        return ""
+    out = []
+    out.append('<div class="scroll"><table class="table table-sm table-hover cases"><thead><tr><th class="s" rowspan="2">instance</th>'
+               '<th class="s" rowspan="2">nv</th><th class="s" rowspan="2">nc</th>')
+    out.extend(f'<th colspan="5" class="l">{e(cols.cols[i][0])}</th>' for i, _ in have)
+    out.append("</tr><tr>" + ('<th class="s l">st</th><th class="s">it</th><th class="s">t (s)</th><th class="s">obj</th><th class="s">inf</th>' * len(have))
+               + '</tr></thead><tbody></tbody></table><template class="caserows">')
+    cases = sorted(set().union(*(set(rows) for _, rows in have)))
+    for case in cases:
+        r0 = next(rows[case] for _, rows in have if case in rows)
+        out.append(f'<tr><td>{e(case)}</td><td>{e(r0.get("nvar", ""))}</td><td>{e(r0.get("ncon", ""))}</td>')
+        for _, rows in have:
+            r = rows.get(case)
+            if r is None:
+                out.append('<td class="l">–</td>' + "<td></td>" * 4)
+                continue
+            lt, t = letter(r), num(r.get("t_total"))
+            out.append(f'<td class="l{"" if lt in ("ok", "a") else " fail"}" title="status {e(r.get("status", ""))}">{lt}</td>'
+                       f'<td>{e(r.get("iters", ""))}</td><td>{t:.3f}</td><td>{num(r.get("obj")):.6g}</td><td>{num(r.get("primal_feas")):.1e}</td>')
+        out.append("</tr>")
+    out.append("</template></div>")
     return "".join(out)
 
 
 def set_page(cols, set_):
     out = []
     for machine in cols.machines:
-        per = cols.rows(machine, set_)
-        have = [(i, rows) for i, rows in enumerate(per) if rows is not None]
-        if not have:
-            continue
-        out.append(f'<h2>{e(machine.replace("_", " "))}</h2>')
-        out.append('<div class="scroll"><table class="table table-sm table-hover cases"><thead><tr><th class="s" rowspan="2">instance</th>'
-                   '<th class="s" rowspan="2">nv</th><th class="s" rowspan="2">nc</th>')
-        out.extend(f'<th colspan="5" class="l">{e(cols.cols[i][0])}</th>' for i, _ in have)
-        out.append("</tr><tr>" + ('<th class="s l">st</th><th class="s">it</th><th class="s">t (s)</th><th class="s">obj</th><th class="s">inf</th>' * len(have))
-                   + '</tr></thead><tbody></tbody></table><template class="caserows">')
-        cases = sorted(set().union(*(set(rows) for _, rows in have)))
-        for case in cases:
-            r0 = next(rows[case] for _, rows in have if case in rows)
-            out.append(f'<tr><td>{e(case)}</td><td>{e(r0.get("nvar", ""))}</td><td>{e(r0.get("ncon", ""))}</td>')
-            for _, rows in have:
-                r = rows.get(case)
-                if r is None:
-                    out.append('<td class="l">–</td>' + "<td></td>" * 4)
-                    continue
-                lt, t = letter(r), num(r.get("t_total"))
-                out.append(f'<td class="l{"" if lt in ("ok", "a") else " fail"}" title="status {e(r.get("status", ""))}">{lt}</td>'
-                           f'<td>{e(r.get("iters", ""))}</td><td>{t:.3f}</td><td>{num(r.get("obj")):.6g}</td><td>{num(r.get("primal_feas")):.1e}</td>')
-            out.append("</tr>")
-        out.append("</template></div>")
+        tables = "".join(set_table(part, machine, set_) for part in cols.parts())
+        if tables:
+            out.append(f'<h2>{e(machine.replace("_", " "))}</h2>' + tables)
     if not out:
         return '<p class="m">No results for this set yet.</p>'
     return ('<p class="m">nv, nc: variables, constraints. st: ok solved, a solved to the acceptable level, t time limit, i iteration limit, '
