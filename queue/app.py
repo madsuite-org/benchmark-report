@@ -156,7 +156,7 @@ class Side:
     benchmark/, is run by that repository's runner/publish.sh and not by madbench up. `apart`: groups of
     configurations never compared with each other. `renamed`: the former names of configurations, with
     which the results of older jobs are the same configuration as those of newer ones. A private
-    package's configuration `a` has variants `a_...`, in the group of `a`, that are not listed here."""
+    package's configurations have variants (`solver.variant_of`), each in the group of its own, that are not listed here."""
 
     def __init__(self, key, name, repo, harness, default, sets, known, prefix, pages, configs, about="", devices=("cpu", "cuda"), private=False, apart=(), renamed={}):
         self.devices, self.private, self.apart, self.renamed = devices, private, apart, renamed
@@ -164,7 +164,7 @@ class Side:
         self.sets, self.known, self.prefix, self.pages, self.configs, self.about = sets, known, prefix, pages, configs, about
 
     def takes(self, config):
-        return config in self.configs or self.private and any(config.startswith(f"{c}_") and NAME_OF_CONFIG.fullmatch(config) for c in self.configs)
+        return config in self.configs or self.private and NAME_OF_CONFIG.fullmatch(config) and any(solverpages.variant_of(config, c) for c in self.configs)
 
 
 SIDES = {
@@ -2653,7 +2653,7 @@ CONFIG_LABELS = {"highs": "HiGHS", "madnlp": "MadNLP", "condensed": "MadNLP (con
 
 def config_suffix(side, config):
     """What a configuration of a package's own solver is called after its name: ` (tuned)`, nothing for the default."""
-    return "" if config == "default" else f" ({config.removeprefix(side.key + '_').replace('_', ' ')})"
+    return "" if config == "default" else f" ({re.sub(f'^{side.key}(?=[a-z0-9]*_)_?', '', config).replace('_', ' ')})"
 
 
 def side_columns(side, runs, root_of, own=False):

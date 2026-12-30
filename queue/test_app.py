@@ -1348,6 +1348,18 @@ class TestServer(Base):
         folder_ = app.folder(next(x for x in self.q.data["jobs"] if x["id"] == new["id"]))
         self.assertEqual(heads_of(self.get(f"/madfuse/{folder_}/", "alice")[1]),
                          [["MadFuse (condensed)", "MadNLP (condensed)"], ["MadFuse (shifted)", "MadFuse (shifted b)", "MadNLP (shifted)"]])
+        # another version of the solver is in the tables of its KKT systems
+        code, other = post({"config": "madfuseb_condensed,madfuseb_shifted", "sets": "mittelmann"}); self.assertEqual(code, 201, other)
+        body = self.make_tar({k.replace("madfuse_", "madfuseb_"): t for k, t in files.items() if "madfuse_" in k and "shifted_b" not in k})
+        self.assertEqual(self.request("POST", f"/queue/api/jobs/{other['id']}/files?node=n&state=running&host=n2", body,
+                                      {"Authorization": "Bearer " + other["token"], "Content-Length": str(len(body))})[0], 200)
+        folder_ = app.folder(next(x for x in self.q.data["jobs"] if x["id"] == other["id"]))
+        self.assertEqual(heads_of(self.get(f"/madfuse/{folder_}/", "alice")[1]), [["MadFuse (b condensed)"], ["MadFuse (b shifted)"]])
+        code, mixed = report([{"job": other["id"], "config": f"madfuseb_{c}", "label": f"x ({c})"} for c in ("condensed", "shifted")] +
+                             [{"job": new["id"], "config": f"madnlp_{c}", "label": f"ref ({c})"} for c in ("condensed", "shifted")])
+        self.assertEqual(code, 201, mixed)
+        self.assertEqual([re.findall(r">((?:x|ref) \([^<]+)</th>", t) for t in self.get(f"/madfuse/report-{mixed['id']}/", "alice")[1].split("<table")[1:]],
+                         [["x (condensed)", "ref (condensed)"], ["x (shifted)", "ref (shifted)"]])
         code, mixed = report([{"job": new["id"], "config": "madfuse_condensed", "label": "x"}, {"job": job["id"], "config": "default", "label": "x"},
                               {"job": job["id"], "config": "condensed", "label": "ref"}, {"job": new["id"], "config": "madnlp_condensed", "label": "ref"}])
         self.assertEqual(code, 201, mixed)
@@ -1356,7 +1368,7 @@ class TestServer(Base):
         self.assertEqual(re.findall(r'<tr><td><a href="([a-z]+)\.html">.*?</td><td>(\d+/\d+)</td><td class="g">(\d)</td>.*?<td class="g">(\d)</td>', page),
                          [("cops", "1/1", "0", "1"), ("mittelmann", "1/1", "1", "1")])
         self.assertEqual(report([{"job": new["id"], "config": "madfuse_condensed", "label": "x"}, {"job": job["id"], "config": "madnlp", "label": "x"}])[0], 400)
-        self.assertEqual([post({"config": c})[0] for c in ("madfuse", "other_shifted", "madfuse_shifted_B")], [400] * 3)
+        self.assertEqual([post({"config": c})[0] for c in ("madfuse", "other_shifted", "madfuse_shifted_B", "madfuseb_other", "xmadfuse_shifted")], [400] * 5)
         # a run of a single configuration shares a column too
         code, single = post({"config": "madfuse_condensed", "sets": "mittelmann"}); self.assertEqual(code, 201, single)
         body = self.make_tar({k: t for k, t in files.items() if "madfuse_condensed" in k})

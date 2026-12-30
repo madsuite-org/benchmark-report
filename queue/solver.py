@@ -122,6 +122,14 @@ def name_of(config, labels):
     return labels.get(config, config)
 
 
+def variant_of(config, base):
+    """Whether `config` is the configuration `base` or a variant of it: `a_b_...`, or `a..._b` where `a`,
+    the solver's name, goes on (another version of the solver)."""
+    solver, _, rest = base.partition("_")
+    name = re.escape(base) if not rest else f"{re.escape(solver)}[a-z0-9]*_{re.escape(rest)}"
+    return re.fullmatch(f"{name}(_[a-z0-9_]+)?", config) is not None
+
+
 class Columns:
     """The columns of a page: `(label, root, config)` each, a run's configuration, or that of several runs
     with a root for each, whose sets are then rows of one table (Sungho); the first is what the
@@ -141,7 +149,7 @@ class Columns:
 
     def parts(self):
         """The columns that are compared with each other, a `Columns` for each group there is."""
-        group = lambda config: next((i for i, g in enumerate(self.apart) if any(config == c or config.startswith(f"{c}_") for c in g)), -1)
+        group = lambda config: next((i for i, g in enumerate(self.apart) if any(variant_of(config, c) for c in g)), -1)
         out = []
         for g in dict.fromkeys(group(c) for _, _, c in self.cols):
             part = object.__new__(Columns)
