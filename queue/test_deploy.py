@@ -61,6 +61,25 @@ class TestDeploy(unittest.TestCase):
         self.assertEqual(json.loads(self.read("site/_deploy/status.json"))["commit"], sha)
         self.assertEqual(subprocess.run(["git", "-C", self.code, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip(), sha)
 
+    def test_the_launcher_asks_for_the_newest_commit(self):
+        """GitHub's list of successful runs still ends at an older commit: the newest is deployed when its own
+        tests passed, and not when they did not."""
+        script = 'echo "$DEPLOY_SHA" >> "$DEPLOY_ROOT/ran"'
+        old = self.commit("deploy/deploy.sh", script)
+        new = self.commit("queue/app.py", "app")
+        with open(os.path.join(self.b, "deploy/PINNED"), "w") as f:
+            f.write(old)
+        runs = lambda sha, how: json.dumps({"workflow_runs": [{"head_sha": sha, "conclusion": how}]})
+        def launch(conclusion):
+            self.tool("curl", f"case \"$*\" in *head_sha={new}*) echo '{runs(new, conclusion)}';; *status=success*) echo '{runs(old, 'success')}';; esac")
+            return subprocess.run(["bash", SCRIPT.replace("deploy.sh", "launcher.sh")], capture_output=True, text=True, timeout=30, env=dict(
+                os.environ, PATH=os.path.join(self.b, "bin") + ":" + os.environ["PATH"], DEPLOY_ROOT=self.b, DEPLOY_WAIT="0"))
+        for conclusion in ("failure", None):
+            self.assertIn("already at " + old, launch(conclusion).stdout)
+        self.assertEqual(self.read("ran"), "")
+        self.assertEqual(launch("success").returncode, 0)
+        self.assertEqual(self.read("ran"), new)
+
     def test_the_app_alone(self):
         """A change of the app restarts the app, and leaves the builder and its pages alone."""
         self.deploy(self.commit("queue/app.py", "app"))
