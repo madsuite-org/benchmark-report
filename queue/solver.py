@@ -37,6 +37,20 @@ def num(x):
         return math.nan
 
 
+def roots_of(root):
+    """The run folders of a column: one, or several whose sets are put together."""
+    return root if isinstance(root, tuple) else (root,)
+
+
+def results_of(root):
+    """`results` of a column, the sets of its runs together."""
+    out = {}
+    for r in roots_of(root):
+        for machine, files in results(r).items():
+            out.setdefault(machine, {}).update(files)
+    return out
+
+
 def results(root):
     """`machine => {(set, config): {case: row}}` of a run's folder."""
     out = {}
@@ -109,13 +123,14 @@ def name_of(config, labels):
 
 
 class Columns:
-    """The columns of a page: `(label, root, config)` each, a run's configuration; the first is what the
+    """The columns of a page: `(label, root, config)` each, a run's configuration, or that of several runs
+    with a root for each, whose sets are then rows of one table (Sungho); the first is what the
     others' ratios are to. `apart`: groups of configurations that are not to be compared with each other
     (Sungho): the columns of each are in tables of their own, over instances and ratios of their own."""
 
     def __init__(self, cols, sets_order=(), apart=()):
         self.cols, self.apart = cols, apart
-        self.res = {root: results(root) for _, root, _ in cols}
+        self.res = {root: results_of(root) for _, root, _ in cols}
         self.machines = []
         for r in self.res.values():
             self.machines += [m for m in r if m not in self.machines]
@@ -181,7 +196,7 @@ def summary_page(cols):
         if all(all(p is None for p in cols.rows(machine, s)) for s in cols.sets):
             continue
         out.append(f'<h2>{e(machine.replace("_", " "))}</h2>')
-        lines = sorted({machine_line(root, machine) for _, root, _ in cols.cols} - {""})
+        lines = sorted({machine_line(r, machine) for _, root, _ in cols.cols for r in roots_of(root)} - {""})
         if lines:
             out.append('<p class="m">' + "<br>".join(e(x) for x in lines) + "</p>")
         out.extend(summary_table(part, machine) for part in parts)

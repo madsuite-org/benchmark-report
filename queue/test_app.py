@@ -1317,6 +1317,25 @@ class TestServer(Base):
         self.assertEqual(change(add=f"{job['id']}:condensed")[0], 400)              # there already
         self.assertEqual(change(remove=f"{job['id']}:madnlp")[0], 303)
         self.assertNotIn("MadNLP", heads()); self.assertIn("new", heads())
+        # a benchmark run as two jobs is one table, a row for each set of both (Sungho)
+        code, other = post({"config": "default,tuned,madnlp,condensed", "sets": "cutest"}); self.assertEqual(code, 201, other)
+        files = {f"G/cutest_{c}.csv{x}": t for c in ("default", "tuned", "madnlp", "condensed")
+                 for x, t in (("", head + "HS6,1,9,2,1,0,900,0,1e-9,1e-9,0.1\n"), (".meta.toml", 'device = "cuda"\nhost = "n2"\n'))}
+        body = self.make_tar(files)
+        self.assertEqual(self.request("POST", f"/queue/api/jobs/{other['id']}/files?node=n&state=running&host=n2", body,
+                                      {"Authorization": "Bearer " + other["token"], "Content-Length": str(len(body))})[0], 200)
+        self.assertEqual(report([{"job": job["id"], "config": "tuned", "label": "x"}, {"job": other["id"], "config": "default", "label": "x"}])[0], 400)
+        code, both = report([{"job": job["id"], "label": "all"}, {"job": other["id"], "label": "all"}]); self.assertEqual(code, 201, both)
+        page = self.get(f"/madfuse/report-{both['id']}/", "alice")[1]
+        for name in ("all", "all (tuned)", "MadNLP", "MadNLP (condensed)"):
+            self.assertEqual(page.count(f">{name}</th>"), 1, name)
+        self.assertEqual([re.findall(r'<tr><td><a href="([a-z]+)\.html">', t) for t in page.split("<table")[1:]], [["cops", "cutest"]] * 2)
+        self.assertEqual(page.count("Take this column away"), 4)
+        self.assertIn("HS6", self.get(f"/madfuse/report-{both['id']}/cutest.html", "alice")[1])
+        one_, one = one, both
+        self.assertEqual(change(remove=f"{job['id']}:tuned")[0], 303)               # with both runs of it
+        one = one_
+        self.assertNotIn("all (tuned)", self.get(f"/madfuse/report-{both['id']}/", "alice")[1])
         # a run that has left the queue's list still opens, alone and in reports, and can be a column
         kept, name = list(self.q.data["jobs"]), app.folder(j)
         self.q.data["jobs"] = [x for x in kept if x["id"] != job["id"]]

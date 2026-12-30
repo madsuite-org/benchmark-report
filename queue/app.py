@@ -1885,7 +1885,7 @@ def help_page(cfg, login):
            ("GET packages", "the packages benchmarked: repository, harness, sets, configurations, address"),
            ("POST jobs/&lt;id&gt;/cancel, …/note, …/label, …/reopen", "cancel a job; change its note or label; run a failed job again, keeping its results"),
            ("POST jobs/&lt;id&gt;/token", "replace a job's token, for one that leaked: answers the new one, and the old one stops working"),
-           ('GET reports, POST reports {"title", "runs": [JOB, {"job": JOB, "label": "..."}], "project"}', "list or make reports: the first run is the first column; up to 12. A run of a package other than MadNLP can have several configurations: \"config\" takes one of them as the column"),
+           ('GET reports, POST reports {"title", "runs": [JOB, {"job": JOB, "label": "..."}], "project"}', "list or make reports: the first run is the first column; up to 12. A run of a package other than MadNLP can have several configurations: \"config\" takes one of them as the column; runs of different sets given one label are one column"),
            ("GET, PATCH, DELETE reports/&lt;id&gt;", "read, change (title, runs) or delete a report"),
            ("GET suspects?device=cpu|cuda", "the usual suspects: of the finished full runs, each configuration ranked by instances solved, what the best quarter of them failed at least once")]
     rows = "".join(f"<tr><td class=\"l\"><code>{a}</code></td><td class=\"l\">{b}</td></tr>" for a, b in api)
@@ -2099,6 +2099,7 @@ def side_jobs(cfg, q, side):
         out[jid] = {"id": jid, "folder": n, "kind": "commit", "pr": None, "ref": doc.get("commit"), "sha": doc.get("commit") or "", "project": side.key,
                     "title": re.sub(r"^Job \d+: ", "", str(doc.get("title") or "")), "by": str(doc.get("by") or ""), "state": "finished", "queued": at, "started": at,
                     "ended": at, "external": True, "nodes": {}, "devices": ",".join(sorted(devices)) or "cpu", "config": ",".join(config) or "default", "gone": True,
+                    "sets": ",".join(sorted({os.path.basename(p).split("_")[0] for p in files.values()})) or side.sets,
                     **({"local": True} if doc.get("local") else {}), **({"fork": doc["fork"]} if doc.get("fork") else {})}
     return out
 
@@ -2121,10 +2122,12 @@ def column_key(c):
 def side_report_runs(cfg, q, side, given):
     """`report_runs` for a package the app renders itself. A run of it can have several configurations,
     each a column of its own: {job, config, label}, or a job alone for all of its (a reference solver the
-    report has already is not taken twice)."""
+    report has already is not taken twice). Runs of the same configuration given one label are one column,
+    with the sets of them all (Sungho): a benchmark run as several jobs is one table."""
     if not isinstance(given, list) or not given:
         return None, "runs is a list of jobs, a number or {\"job\": N, \"config\": \"...\", \"label\": \"...\"} each."
     jobs, out = side_jobs(cfg, q, side), []
+    sets_of = lambda j: set((j.get("sets") or side.sets).split(","))
     for g in given:
         g = {"job": g} if isinstance(g, int) and not isinstance(g, bool) else g
         if not isinstance(g, dict) or set(g) - {"job", "config", "label", "folder"}:
@@ -2137,17 +2140,19 @@ def side_report_runs(cfg, q, side, given):
             return None, f"Job {j['id']} has no configuration {asked}: it has {', '.join(configs)}."
         for config in [asked] if asked else configs:
             ref = CONFIG_LABELS.get(config)
-            if not asked and ref and len(configs) > 1 and any(c.get("config") == config for c in out):
+            if not asked and ref and len(configs) > 1 and any(c.get("config") == config and sets_of(jobs[c["job"]]) & sets_of(j) for c in out):
                 continue
             base = label or (j.get("label") or f"job {j['id']}")
             name_ = (label if asked and label else ref or base + (f" ({config})" if config != "default" else ""))
             if not LABEL.fullmatch(name_):
                 return None, "A label has letters, digits, spaces and # ( ) . _ + - only, up to 40."
             out.append({"job": j["id"], "folder": folder(j), "label": name_, **({"config": config} if len(configs) > 1 else {})})
-    if len(out) > 12:
+    if len({c["label"] for c in out}) > 12:
         return None, "A report has up to 12 columns."
-    if len({c["label"] for c in out}) != len(out):
-        return None, "Two columns have the same label: give one of them another."
+    for i, c in enumerate(out):
+        for d in out[:i]:
+            if c["label"] == d["label"] and (side.pages is exa or c.get("config", "default") != d.get("config", "default") or sets_of(jobs[c["job"]]) & sets_of(jobs[d["job"]])):
+                return None, f"Two columns have the same label, {c['label']}: give one of them another. Runs share a column only with one configuration and different sets."
     return out, None
 
 
@@ -2208,7 +2213,8 @@ def change_report(cfg, q, rid, add=None, label="", remove=None):
             columns, problem = side_report_runs(cfg, q, side, columns)
             if problem:
                 return problem
-        given = [{k: c[k] for k in ("job", "config", "label") if c.get(k)} for c in columns if column_key(c) != str(remove)]
+        given = [{k: c[k] for k in ("job", "config", "label") if c.get(k)} for c in columns
+                 if c["label"] not in {x["label"] for x in columns if column_key(x) == str(remove)}]         # with every run of it
         if add is not None:
             job, _, config = str(add).partition(":")
             if any(column_key(c) == str(add) for c in given):
@@ -2237,7 +2243,7 @@ def report_columns(cfg, q, login, name):
     columns = r["runs"] if side is None else side_report_runs(cfg, q, side, r["runs"])[0] or r["runs"]
     hidden = f'<input type="hidden" name="csrf" value="{sign(cfg, "csrf|" + login)}"><input type="hidden" name="report" value="{e(rid)}">'
     chips = " ".join(f'<form method="post" action="{e(cfg.base)}/report-columns" class="d-inline">{hidden}<input type="hidden" name="remove" value="{e(column_key(c))}">'
-                     f'<button class="btn btn-sm btn-outline-secondary" title="Take this column away">{e(c["label"])} ×</button></form>' for c in columns)
+                     f'<button class="btn btn-sm btn-outline-secondary" title="Take this column away">{e(c["label"])} ×</button></form>' for c in {c["label"]: c for c in columns}.values())
     have = {column_key(c) for c in columns}
     jobs = [j for j in q.data["jobs"] if not is_side(j)] if side is None else side_jobs(cfg, q, side).values()
     choices = []
@@ -2639,7 +2645,12 @@ def side_columns(side, runs, root_of, own=False):
     cols, seen = [], set()
     for label, j, *one in runs:
         if one and one[0]:
-            cols.append((label, root_of(j), one[0]))         # a report's column: one configuration, by its label
+            # a report's column: one configuration, by its label; of several runs, their sets together
+            i = next((i for i, c in enumerate(cols) if (c[0], c[2]) == (label, one[0])), None)
+            if i is None:
+                cols.append((label, (root_of(j),), one[0]))
+            else:
+                cols[i] = (label, (*cols[i][1], root_of(j)), one[0])
             continue
         configs = (j.get("config") or "default").split(",")
         several = own or sum(c not in CONFIG_LABELS for c in configs) > 1
