@@ -326,7 +326,17 @@ end
 
 const REBUILD_EVERY = 5.0
 
+# Start watching a folder: the first call of `watch_folder` does, and what comes after it is kept for the
+# next. Called before the folder is read, so that nothing arriving in between is missed.
+start_watching(folder) = (watch_folder(folder, 0.001); nothing)
+
 function watch_run(live, site, name; repository = DEFAULT_REPOSITORY)
+    try
+        start_watching(joinpath(live, name))
+    catch err
+        @error "$name: cannot watch the folder" exception = err
+        exit(1)
+    end
     while true
         try
             if is_run(live, name) && stale(live, name)
@@ -364,6 +374,8 @@ function serve(live, site; repository = DEFAULT_REPOSITORY)
     FETCH[] = false
     LIVE[] = live
     mkpath(site)
+    start_watching(live)
+    isempty(UPLOADS[]) || start_watching(UPLOADS[])
     APP_CHOSEN[] = read_app_comparisons()
     build_all(live, site; repository)
     watching = Set{String}()
