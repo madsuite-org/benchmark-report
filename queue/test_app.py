@@ -1336,6 +1336,34 @@ class TestServer(Base):
         self.assertEqual(change(remove=f"{job['id']}:tuned")[0], 303)               # with both runs of it
         one = one_
         self.assertNotIn("all (tuned)", self.get(f"/madfuse/report-{both['id']}/", "alice")[1])
+        # configurations named by solver and KKT system are the same as those of the former names
+        names = ["madfuse_condensed", "madfuse_shifted", "madfuse_shifted_b", "madnlp_condensed", "madnlp_shifted"]
+        code, new = post({"config": ",".join(names), "sets": "mittelmann"}); self.assertEqual(code, 201, new)
+        files = {f"G/mittelmann_{c}.csv{x}": t for c in names
+                 for x, t in (("", head + "arki0003,1,9,2,1,0,900,0,1e-9,1e-9,0.1\n"), (".meta.toml", 'device = "cuda"\nhost = "n2"\n'))}
+        body = self.make_tar(files)
+        self.assertEqual(self.request("POST", f"/queue/api/jobs/{new['id']}/files?node=n&state=running&host=n2", body,
+                                      {"Authorization": "Bearer " + new["token"], "Content-Length": str(len(body))})[0], 200)
+        heads_of = lambda page: [[h for h in re.findall(r">([^<>]+)</th>", t) if h.startswith(("Mad", "x", "ref"))] for t in page.split("<table")[1:]]
+        folder_ = app.folder(next(x for x in self.q.data["jobs"] if x["id"] == new["id"]))
+        self.assertEqual(heads_of(self.get(f"/madfuse/{folder_}/", "alice")[1]),
+                         [["MadFuse (condensed)", "MadNLP (condensed)"], ["MadFuse (shifted)", "MadFuse (shifted b)", "MadNLP (shifted)"]])
+        code, mixed = report([{"job": new["id"], "config": "madfuse_condensed", "label": "x"}, {"job": job["id"], "config": "default", "label": "x"},
+                              {"job": job["id"], "config": "condensed", "label": "ref"}, {"job": new["id"], "config": "madnlp_condensed", "label": "ref"}])
+        self.assertEqual(code, 201, mixed)
+        page = self.get(f"/madfuse/report-{mixed['id']}/", "alice")[1]
+        self.assertEqual(heads_of(page), [["x", "ref"]])                            # one table, a row for each set of either
+        self.assertEqual(re.findall(r'<tr><td><a href="([a-z]+)\.html">.*?</td><td>(\d+/\d+)</td><td class="g">(\d)</td>.*?<td class="g">(\d)</td>', page),
+                         [("cops", "1/1", "0", "1"), ("mittelmann", "1/1", "1", "1")])
+        self.assertEqual(report([{"job": new["id"], "config": "madfuse_condensed", "label": "x"}, {"job": job["id"], "config": "madnlp", "label": "x"}])[0], 400)
+        self.assertEqual([post({"config": c})[0] for c in ("madfuse", "other_shifted", "madfuse_shifted_B")], [400] * 3)
+        # a run of a single configuration shares a column too
+        code, single = post({"config": "madfuse_condensed", "sets": "mittelmann"}); self.assertEqual(code, 201, single)
+        body = self.make_tar({k: t for k, t in files.items() if "madfuse_condensed" in k})
+        self.assertEqual(self.request("POST", f"/queue/api/jobs/{single['id']}/files?node=n&state=running&host=n2", body,
+                                      {"Authorization": "Bearer " + single["token"], "Content-Length": str(len(body))})[0], 200)
+        code, mixed = report([{"job": single["id"], "config": "madfuse_condensed", "label": "x"}, {"job": job["id"], "config": "default", "label": "x"}]); self.assertEqual(code, 201, mixed)
+        self.assertEqual(heads_of(self.get(f"/madfuse/report-{mixed['id']}/", "alice")[1]), [["x"]])
         # a run that has left the queue's list still opens, alone and in reports, and can be a column
         kept, name = list(self.q.data["jobs"]), app.folder(j)
         self.q.data["jobs"] = [x for x in kept if x["id"] != job["id"]]

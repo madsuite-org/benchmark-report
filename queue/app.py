@@ -144,6 +144,8 @@ def settings_of(job):
     return {k: job.get(k) or v for k, v in DEFAULTS.items()}
 
 
+NAME_OF_CONFIG = re.compile(r"[a-z0-9_]{1,40}")
+
 # The packages benchmarked here: MadNLP (cfg.repo, its reports at cfg.reports, built by the builder),
 # and the others the app renders itself, each at /<key> on the same site: ExaModels (exa.py, callback
 # times), MadIPM and MadFuse (solver.py, solver results). A job is MadNLP's unless it says otherwise; a new
@@ -152,12 +154,17 @@ class Side:
     """`devices`: what its jobs run on, the first by default. `private`: its repository is, so that the
     landing page, which anyone may read, and the help page give its name alone; its harness, in the repository's
     benchmark/, is run by that repository's runner/publish.sh and not by madbench up. `apart`: groups of
-    configurations never compared with each other."""
+    configurations never compared with each other. `renamed`: the former names of configurations, with
+    which the results of older jobs are the same configuration as those of newer ones. A private
+    package's configuration `a` has variants `a_...`, in the group of `a`, that are not listed here."""
 
-    def __init__(self, key, name, repo, harness, default, sets, known, prefix, pages, configs, about="", devices=("cpu", "cuda"), private=False, apart=()):
-        self.devices, self.private, self.apart = devices, private, apart
+    def __init__(self, key, name, repo, harness, default, sets, known, prefix, pages, configs, about="", devices=("cpu", "cuda"), private=False, apart=(), renamed={}):
+        self.devices, self.private, self.apart, self.renamed = devices, private, apart, renamed
         self.key, self.name, self.repo, self.harness, self.default = key, name, repo, harness, default
         self.sets, self.known, self.prefix, self.pages, self.configs, self.about = sets, known, prefix, pages, configs, about
+
+    def takes(self, config):
+        return config in self.configs or self.private and any(config.startswith(f"{c}_") and NAME_OF_CONFIG.fullmatch(config) for c in self.configs)
 
 
 SIDES = {
@@ -167,8 +174,13 @@ SIDES = {
                    "netlib,mm,miplib", {"netlib", "mm", "miplib", "smoke"}, "ipm", solverpages, {"default", "highs"},
                    "LP and QP interior point solver: solve times, iterations and failures, with HiGHS as the reference"),
     "madfuse": Side("madfuse", "MadFuse", "madsuite-org/MadFuse.jl", "https://github.com/madsuite-org/MadFuse.jl", "main",
-                    "acopf,cops", {"acopf", "cops", "mittelmann", "cutest", "smoke"}, "fuse", solverpages, {"default", "tuned", "shifted", "madnlp", "condensed"},
-                    devices=("cuda",), private=True, apart=(("default", "tuned", "condensed"), ("shifted", "madnlp"))),
+                    "acopf,cops", {"acopf", "cops", "mittelmann", "cutest", "smoke"}, "fuse", solverpages,
+                    # by solver and KKT system; and the former names, until its harness has these
+                    {"madfuse_condensed", "madfuse_shifted", "madnlp_condensed", "madnlp_shifted",
+                     "default", "tuned", "shifted", "madnlp", "condensed"},
+                    devices=("cuda",), private=True,
+                    apart=(("madfuse_condensed", "tuned", "madnlp_condensed"), ("madfuse_shifted", "madnlp_shifted")),
+                    renamed={"default": "madfuse_condensed", "shifted": "madfuse_shifted", "condensed": "madnlp_condensed", "madnlp": "madnlp_shifted"}),
 }
 
 
@@ -2127,6 +2139,7 @@ def side_report_runs(cfg, q, side, given):
     if not isinstance(given, list) or not given:
         return None, "runs is a list of jobs, a number or {\"job\": N, \"config\": \"...\", \"label\": \"...\"} each."
     jobs, out = side_jobs(cfg, q, side), []
+    same = lambda config: side.renamed.get(config, config)
     sets_of = lambda j: set((j.get("sets") or side.sets).split(","))
     for g in given:
         g = {"job": g} if isinstance(g, int) and not isinstance(g, bool) else g
@@ -2140,18 +2153,19 @@ def side_report_runs(cfg, q, side, given):
             return None, f"Job {j['id']} has no configuration {asked}: it has {', '.join(configs)}."
         for config in [asked] if asked else configs:
             ref = CONFIG_LABELS.get(config)
-            if not asked and ref and len(configs) > 1 and any(c.get("config") == config and sets_of(jobs[c["job"]]) & sets_of(j) for c in out):
+            if not asked and ref and len(configs) > 1 and any(same(c.get("config")) == same(config) and sets_of(jobs[c["job"]]) & sets_of(j) for c in out):
                 continue
             base = label or (j.get("label") or f"job {j['id']}")
-            name_ = (label if asked and label else ref or base + (f" ({config})" if config != "default" else ""))
+            name_ = (label if asked and label else ref or base + config_suffix(side, config))
             if not LABEL.fullmatch(name_):
                 return None, "A label has letters, digits, spaces and # ( ) . _ + - only, up to 40."
             out.append({"job": j["id"], "folder": folder(j), "label": name_, **({"config": config} if len(configs) > 1 else {})})
     if len({c["label"] for c in out}) > 12:
         return None, "A report has up to 12 columns."
+    config_of = lambda c: same(c.get("config") or jobs[c["job"]].get("config") or "default")
     for i, c in enumerate(out):
         for d in out[:i]:
-            if c["label"] == d["label"] and (side.pages is exa or c.get("config", "default") != d.get("config", "default") or sets_of(jobs[c["job"]]) & sets_of(jobs[d["job"]])):
+            if c["label"] == d["label"] and (side.pages is exa or config_of(c) != config_of(d) or sets_of(jobs[c["job"]]) & sets_of(jobs[d["job"]])):
                 return None, f"Two columns have the same label, {c['label']}: give one of them another. Runs share a column only with one configuration and different sets."
     return out, None
 
@@ -2633,7 +2647,13 @@ def origin_badge(title):
 
 
 # what the reference solvers among a run's configurations are called in a column (MadIPM's, MadFuse's)
-CONFIG_LABELS = {"highs": "HiGHS", "madnlp": "MadNLP", "condensed": "MadNLP (condensed)"}
+CONFIG_LABELS = {"highs": "HiGHS", "madnlp": "MadNLP", "condensed": "MadNLP (condensed)",
+                 "madnlp_condensed": "MadNLP (condensed)", "madnlp_shifted": "MadNLP (shifted)"}
+
+
+def config_suffix(side, config):
+    """What a configuration of a package's own solver is called after its name: ` (tuned)`, nothing for the default."""
+    return "" if config == "default" else f" ({config.removeprefix(side.key + '_').replace('_', ' ')})"
 
 
 def side_columns(side, runs, root_of, own=False):
@@ -2644,9 +2664,12 @@ def side_columns(side, runs, root_of, own=False):
         return exa.Columns([(label, j, root_of(j)) for label, j, *_ in runs])
     cols, seen = [], set()
     for label, j, *one in runs:
+        if one and not one[0] and "," not in (j.get("config") or "default"):
+            one = [j.get("config") or "default"]            # a run of a single configuration
         if one and one[0]:
             # a report's column: one configuration, by its label; of several runs, their sets together
-            i = next((i for i, c in enumerate(cols) if (c[0], c[2]) == (label, one[0])), None)
+            same = lambda c: side.renamed.get(c, c)
+            i = next((i for i, c in enumerate(cols) if (c[0], same(c[2])) == (label, same(one[0]))), None)
             if i is None:
                 cols.append((label, (root_of(j),), one[0]))
             else:
@@ -2656,12 +2679,12 @@ def side_columns(side, runs, root_of, own=False):
         several = own or sum(c not in CONFIG_LABELS for c in configs) > 1
         for config in configs:
             ref = config in CONFIG_LABELS
-            if ref and config in seen:
+            if ref and side.renamed.get(config, config) in seen:
                 continue
-            seen.add(config)
-            name = CONFIG_LABELS.get(config, (side.name if own else label) + (f" ({config})" if several and config != "default" else ""))
+            seen.add(side.renamed.get(config, config))
+            name = CONFIG_LABELS.get(config, (side.name if own else label) + (config_suffix(side, config) if several else ""))
             cols.append((name, root_of(j), config))
-    return solverpages.Columns(cols, tuple(side.sets.split(",")), side.apart)
+    return solverpages.Columns(cols, tuple(side.sets.split(",")), side.apart, side.renamed)
 
 
 def side_commit(side, j):
@@ -3110,7 +3133,7 @@ def handler(cfg, q):
                 if side is not None:
                     # a package the app renders itself: its configurations, no solver options; its sets are its own
                     configs_ = settings["config"].split(",")
-                    if not set(configs_) <= side.configs or settings["options"] or settings["harness"] or data.get("subset"):
+                    if not all(map(side.takes, configs_)) or settings["options"] or settings["harness"] or data.get("subset"):
                         return reply(400, {"error": f"A {side.name} job takes devices, sets, instances, note, label and a configuration of "
                                                     + ", ".join(sorted(side.configs)) + "."})
                     settings["devices"] = settings["devices"] if data.get("devices") else ",".join(side.devices)

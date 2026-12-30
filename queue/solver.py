@@ -126,11 +126,13 @@ class Columns:
     """The columns of a page: `(label, root, config)` each, a run's configuration, or that of several runs
     with a root for each, whose sets are then rows of one table (Sungho); the first is what the
     others' ratios are to. `apart`: groups of configurations that are not to be compared with each other
-    (Sungho): the columns of each are in tables of their own, over instances and ratios of their own."""
+    (Sungho): the columns of each are in tables of their own, over instances and ratios of their own.
+    `renamed`: former names of configurations, `{old: new}`; everything here has the new ones."""
 
-    def __init__(self, cols, sets_order=(), apart=()):
-        self.cols, self.apart = cols, apart
-        self.res = {root: results_of(root) for _, root, _ in cols}
+    def __init__(self, cols, sets_order=(), apart=(), renamed={}):
+        same = lambda config: renamed.get(config, config)
+        self.cols, self.apart = [(label, root, same(config)) for label, root, config in cols], apart
+        self.res = {root: {m: {(s, same(c)): rows for (s, c), rows in files.items()} for m, files in results_of(root).items()} for _, root, _ in cols}
         self.machines = []
         for r in self.res.values():
             self.machines += [m for m in r if m not in self.machines]
@@ -139,7 +141,7 @@ class Columns:
 
     def parts(self):
         """The columns that are compared with each other, a `Columns` for each group there is."""
-        group = lambda config: next((i for i, g in enumerate(self.apart) if config in g), -1)
+        group = lambda config: next((i for i, g in enumerate(self.apart) if any(config == c or config.startswith(f"{c}_") for c in g)), -1)
         out = []
         for g in dict.fromkeys(group(c) for _, _, c in self.cols):
             part = object.__new__(Columns)
