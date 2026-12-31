@@ -98,6 +98,9 @@ def machine_line(root, machine):
     m = meta(root, machine)
     runtime = f'ROCm {m["rocm_runtime"]}' if m.get("rocm_runtime") else f'CUDA {m.get("cuda_runtime", "")}'
     parts = [m.get("host", ""), m.get("cpu_model", ""), f'{m["gpu_name"]}, {runtime}' if m.get("gpu_name") else ""]
+    # the commit of the instances' own repository, where a run's problems have one
+    if re.fullmatch(r"[0-9a-f]{8,40}", m.get("instances_commit", "")):
+        parts.append(f'instances {m["instances_commit"][:8]}')
     return ", ".join(p for p in parts if p)
 
 

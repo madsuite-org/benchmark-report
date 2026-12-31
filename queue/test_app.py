@@ -1408,7 +1408,7 @@ class TestServer(Base):
         code, amd = post({"config": "madfuse_condensed", "sets": "mittelmann", "devices": "amdgpu"}); self.assertEqual(code, 201, amd)
         j_ = next(x for x in self.q.data["jobs"] if x["id"] == amd["id"]); self.assertEqual(j_["devices"], "amdgpu")
         body = self.make_tar({"R/mittelmann_madfuse_condensed.csv": files["G/mittelmann_madfuse_condensed.csv"],
-                              "R/mittelmann_madfuse_condensed.csv.meta.toml": 'device = "amdgpu"\nhost = "n3"\ngpu_name = "Card"\nrocm_runtime = "6.0"\n'})
+                              "R/mittelmann_madfuse_condensed.csv.meta.toml": 'device = "amdgpu"\nhost = "n3"\ngpu_name = "Card"\nrocm_runtime = "6.0"\ninstances_commit = "0123456789abcdef0123456789abcdef01234567"\n'})
         self.assertEqual(self.request("POST", f"/queue/api/jobs/{amd['id']}/files?node=n&state=running&host=n3", body,
                                       {"Authorization": "Bearer " + amd["token"], "Content-Length": str(len(body))})[0], 200)
         # its nodes are handed instances as any others
@@ -1419,7 +1419,7 @@ class TestServer(Base):
             self.assertEqual(json.loads(data).get("todo", ["madfuse_condensed"]), ["madfuse_condensed"])
         code, mixed = report([{"job": new["id"], "config": "madfuse_condensed", "label": "x"}, {"job": amd["id"], "config": "madfuse_condensed", "label": "y"}]); self.assertEqual(code, 201, mixed)
         page = self.get(f"/madfuse/report-{mixed['id']}/", "alice")[1]
-        self.assertIn("Card, ROCm 6.0", page); self.assertNotIn("CUDA", page.split("<h2>R</h2>")[1])
+        self.assertIn("Card, ROCm 6.0, instances 01234567</p>", page); self.assertNotIn("CUDA", page.split("<h2>R</h2>")[1])
         self.assertEqual([re.findall(r">(x|y)</th>", t) for t in page.split("<h2>")[1:3]], [["x"], ["y"]])
         self.assertIn("AMD GPU", app.job_details(self.cfg, j_))
         # a run of a single configuration shares a column too
