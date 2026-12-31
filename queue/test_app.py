@@ -706,6 +706,48 @@ class TestServer(Base):
         self.cfg.upload_limit = 10
         self.assertEqual(self.post_upload(self.make_tar(good), "try-3")[0], 413)
 
+    def test_documentation_of_a_package(self):
+        """Uploaded by a workflow with a token of its own, read by members alone, replaced as a whole."""
+        self.cfg.uploads = os.path.join(self.dir, "up"); os.makedirs(self.cfg.uploads)
+        def send(body, token):
+            code, _, out = self.request("POST", "/queue/api/docs/madfuse", body, {"Authorization": "Bearer " + token, "Content-Length": str(len(body))})
+            return code, json.loads(out)
+        site = {"./index.html": "<h1>Firstpage</h1>", "./usage/index.html": "use it", "./js/a.js": "let x", "./old.html": "old"}
+        self.assertEqual(self.get("/madfuse/docs/", "alice")[0], 404)                                  # none yet
+        self.assertNotIn('href="docs/"', self.get("/madfuse/", "alice")[1])
+        self.assertEqual(send(self.make_tar(site), "")[0], 401)
+        self.assertEqual(send(self.make_tar(site), "tok-alice")[0], 401)                               # a GitHub token is not it
+        self.assertEqual(self.call_api("POST", "/queue/api/docs/madfuse/token", {}, token="tok-eve")[0], 403)
+        self.assertEqual(self.call_api("POST", "/queue/api/docs/other/token", {}, token="tok-alice")[0], 404)
+        code, given = self.call_api("POST", "/queue/api/docs/madfuse/token", {}, token="tok-alice"); self.assertEqual(code, 201)
+        self.assertNotIn(given["token"], open(self.cfg.state).read())
+        code, out = send(self.make_tar(site), given["token"]); self.assertEqual(code, 201, out)
+        self.assertTrue(out["url"].endswith("/madfuse/docs/"))
+        for path, want in (("", "Firstpage"), ("index.html", "Firstpage"), ("usage/", "use it"), ("js/a.js", "let x")):
+            code, page = self.get("/madfuse/docs/" + path, "alice"); self.assertEqual(code, 200, path); self.assertIn(want, page)
+            for who in (None, "eve"):
+                self.assertNotIn(want, self.get("/madfuse/docs/" + path, who)[1])
+        self.assertEqual(self.get("/madfuse/docs/", "eve")[0], 403)
+        self.assertEqual([self.get("/madfuse/" + p, "alice")[0] for p in ("docs", "docs/usage")], [303, 303])
+        cookie = {"Cookie": f"s={app.new_session(self.cfg, 'alice')}"}
+        self.assertIn("form-action 'none'", self.request("GET", "/madfuse/docs/", headers=cookie)[1]["Content-Security-Policy"])
+        with open(os.path.join(self.cfg.uploads, "secret.html"), "w") as f:
+            f.write("secret")
+        for path in ("../secret.html", "%2e%2e/secret.html", "..%2fsecret.html", "nothing.html"):
+            code, page = self.get("/madfuse/docs/" + path, "alice"); self.assertEqual(code, 404, path); self.assertNotIn("<h1>Firstpage", page); self.assertNotIn("secret", page.replace(path, ""))
+        self.assertIn('href="docs/"', self.get("/madfuse/", "alice")[1])
+        # what is refused leaves the pages as they were
+        for bad, why in ((self.make_tar({"a.html": "a"}), "index.html"), (self.make_tar({**site, "x.sh": "a"}), "Not allowed"), (self.make_tar({**site, "../x.html": "a"}), "Not allowed"),
+                         (self.make_tar(site, links=[("l.html", "/etc/passwd")]), "Not allowed"), (b"no tar", "not a .tar.gz")):
+            code, out = send(bad, given["token"]); self.assertEqual(code, 400); self.assertIn(why, out["error"])
+        self.assertIn("Firstpage", self.get("/madfuse/docs/", "alice")[1])
+        site.pop("./old.html"); site["./index.html"] = "<h1>Second</h1>" + "x" * 3_000_000               # more than the first piece read
+        self.assertEqual(send(self.make_tar(site), given["token"])[0], 201)
+        self.assertIn("Second", self.get("/madfuse/docs/", "alice")[1]); self.assertEqual(self.get("/madfuse/docs/old.html", "alice")[0], 404)
+        self.assertEqual([f for f in os.listdir(self.cfg.uploads) if f.startswith(".")], [])
+        self.call_api("POST", "/queue/api/docs/madfuse/token", {}, token="tok-alice")
+        self.assertEqual(send(self.make_tar(site), given["token"])[0], 401)                            # the one before has ended
+
     def test_a_job_can_allow_more_failures_in_a_row(self):
         self.cfg.uploads = os.path.join(self.dir, "up"); os.makedirs(self.cfg.uploads)
         code, job = self.call_api("POST", "/queue/api/jobs", {"external": True, "master": True, "devices": "cuda"}, token="tok-alice")

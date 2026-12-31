@@ -1228,6 +1228,54 @@ def receive_results(cfg, archive_path, name, login, repository, state="finished"
             shutil.rmtree(work, ignore_errors=True)
 
 
+DOCS_KINDS = (".html", ".css", ".js", ".json", ".xml", ".txt", ".map", ".svg", ".png", ".jpg", ".gif", ".webp", ".ico", ".woff", ".woff2", ".ttf", ".gz")
+DOCS_LIMIT = 64 << 20
+
+
+def docs_dir(cfg, side):
+    return os.path.join(cfg.uploads, f"docs-{side.key}")
+
+
+def receive_docs(cfg, archive_path, side):
+    """The built documentation of a package, a .tar.gz with index.html at its top, in place of what was
+    there: regular files of the kinds a static site has. An error, or None."""
+    work = tempfile.mkdtemp(dir=cfg.uploads, prefix=".docs-")
+    try:
+        total, count = 0, 0
+        try:
+            with tarfile.open(archive_path, "r:gz") as tar:
+                for m in tar:
+                    path = m.name.removeprefix("./").strip("/")
+                    if m.isdir() or path in ("", "."):
+                        continue
+                    if not m.isreg() or not re.fullmatch(r"[A-Za-z0-9_.+@/-]+", path) or ".." in path.split("/") or not path.endswith(DOCS_KINDS):
+                        return f"Not allowed in the documentation: {path[:80]}."
+                    count, total = count + 1, total + m.size
+                    if count > 5000 or total > DOCS_LIMIT:
+                        return "The documentation is too large."
+                    dest = os.path.join(work, path)
+                    os.makedirs(os.path.dirname(dest), exist_ok=True)
+                    with tar.extractfile(m) as src, open(dest, "wb") as out:
+                        shutil.copyfileobj(src, out)
+        except (tarfile.TarError, OSError, EOFError):
+            return "The upload is not a .tar.gz archive."
+        if not os.path.isfile(os.path.join(work, "index.html")):
+            return "There is no index.html at the top of the archive."
+        os.chmod(work, 0o755)
+        target, old = docs_dir(cfg, side), work + ".old"
+        with DOCS_LOCK:
+            if os.path.isdir(target):
+                os.rename(target, old)
+            os.rename(work, target)
+        shutil.rmtree(old, ignore_errors=True)
+        return None
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+DOCS_LOCK = threading.Lock()
+
+
 RESULT_FILE = re.compile(rf"([A-Za-z0-9_.+-]+)/({solverpages.SET_NAME})_([A-Za-z0-9_.+-]+)\.csv")
 
 
@@ -2760,7 +2808,8 @@ def side_dashboard(cfg, q, login, side):
             f'<p class="m"><a href="https://github.com/{e(side.repo)}">{e(side.repo)}</a>{": " + e(side.about) if side.about else ""}. Run with '
             + (f'<a href="{e(side.harness)}/tree/{e(side.default)}/benchmark">its benchmark/</a>' if side.private else
                f'<a href="{e(side.harness)}#readme">{e(side.harness.rsplit("/", 1)[1])}</a>') +
-            f'. A run\'s page shows the run alone; a report compares runs.</p>')
+            f'. A run\'s page shows the run alone; a report compares runs.'
+            + (' <a href="docs/">Documentation</a>' if cfg.uploads and os.path.isdir(docs_dir(cfg, side)) else "") + '</p>')
     body += '<h2>Reports</h2>' + ('<div class="wide"><table id="reports" class="table table-sm"><thead><tr><th>report</th><th class="l">columns</th>'
                                   '<th class="l">by</th><th class="l">state</th><th>made</th></tr></thead><tbody>' + "".join(map(report_row, reports)) + "</tbody></table></div>"
                                   if reports else '<p class="m">No reports yet.</p>')
@@ -3018,6 +3067,62 @@ def handler(cfg, q):
                 return reply(400, {"error": problem})
             return reply(201, {"report": f"{cfg.reports}/{folder}/", "folder": folder})
 
+        def docs_upload(self, side, first):
+            """POST /queue/api/docs/<package>, the body a .tar.gz of its built documentation, with the
+            token POST /queue/api/docs/<package>/token gave out: what a workflow of its repository holds."""
+            reply = lambda code, data: self.send(code, json.dumps(data), kind="application/json")
+            got = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+            want = q.data.get("docs_tokens", {}).get(side.key, "")
+            if not want or not hmac.compare_digest(hashlib.sha256(got.encode()).hexdigest(), want):
+                return reply(401, {"error": "That is not the token of this documentation."})
+            if not cfg.uploads:
+                return reply(503, {"error": "Uploads are not set up on this server."})
+            left = int(self.headers.get("Content-Length", 0)) - len(first)
+            if left + len(first) > DOCS_LIMIT:
+                return reply(413, {"error": "The upload is too large."})
+            fd, path = tempfile.mkstemp(dir=cfg.uploads, prefix=".docs-", suffix=".tar.gz")
+            try:
+                with os.fdopen(fd, "wb") as out:
+                    out.write(first)
+                    while left > 0:
+                        chunk = self.rfile.read(min(left, 1 << 20))
+                        if not chunk:
+                            break
+                        out.write(chunk)
+                        left -= len(chunk)
+                problem = receive_docs(cfg, path, side)
+            finally:
+                os.remove(path)
+            return reply(400, {"error": problem}) if problem else reply(201, {"url": f"{side_base(cfg, side)}/docs/"})
+
+        def docs_page(self, side, path, login):
+            """A file of a package's documentation. Its scripts may read the documentation and nothing else here."""
+            root = os.path.realpath(docs_dir(cfg, side)) if cfg.uploads else ""
+            if not root or not os.path.isdir(root):
+                return self.send(404, shell(cfg, login, "Not found", f"<p>There is no documentation of {html.escape(side.name)} here yet.</p>"))
+            target = os.path.realpath(os.path.join(root, urllib.parse.unquote(path[len(f"/{side.key}/docs/"):])))
+            if os.path.isdir(target):
+                if not path.endswith("/"):
+                    return self.redirect(path + "/")
+                target = os.path.join(target, "index.html")
+            if not target.startswith(root + os.sep) or not os.path.isfile(target):
+                return self.send(404, shell(cfg, login, "Not found", f'<p>There is no such page. <a href="/{side.key}/docs/">Start of the documentation</a></p>'))
+            with open(target, "rb") as f:
+                data = f.read()
+            kind = mimetypes.guess_type(target)[0] or "application/octet-stream"
+            if kind.startswith("text/") or kind in ("application/javascript", "application/json"):
+                kind += "; charset=utf-8"
+            here = f"{side_base(cfg, side)}/docs/"
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "private, no-cache")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", f"default-src 'none'; script-src {here} 'unsafe-inline'; style-src {here} 'unsafe-inline'; "
+                             f"img-src {here} data:; font-src {here} data:; connect-src {here}; worker-src {here} blob:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
+            self.end_headers()
+            self.wfile.write(data)
+
         def from_node(self, job_id, what, first):
             """A node of an external job: POST .../files (a .tar.gz of what changed, with ?node=&state=)
             or .../claim (JSON {node, device, set, case, configs}). Authorized by the job's token."""
@@ -3146,6 +3251,13 @@ def handler(cfg, q):
                 return reply(200, {"packages": [madnlp] + [{"key": x.key, "name": x.name, "repo": x.repo, "harness": x.harness, "default_branch": x.default,
                                                              "sets": x.sets, "configs": sorted(x.configs), "devices": list(x.devices), "private": x.private,
                                                              "url": side_base(cfg, x) + "/"} for x in SIDES.values()]})
+            if len(parts) == 3 and parts[0] == "docs" and parts[1] in SIDES and parts[2] == "token" and method == "POST":
+                # shown once; a new one ends the one before
+                fresh = secrets.token_urlsafe(32)
+                with q.changed:
+                    q.data.setdefault("docs_tokens", {})[parts[1]] = hashlib.sha256(fresh.encode()).hexdigest()
+                    q.save()
+                return reply(201, {"token": fresh, "upload": f"{cfg.base}/api/docs/{parts[1]}"})
             if parts == ["jobs"] and method == "GET":
                 q.settle_all(cfg)
                 jobs = q.jobs("running") + sorted(q.jobs("waiting"), key=order) + list(reversed(q.jobs("finished", "failed", "cancelled", "skipped")))
@@ -3622,6 +3734,8 @@ def handler(cfg, q):
             if not member:
                 return self.send(403, shell(cfg, login, "No access", f"<p>{html.escape(login)} is not a member of {html.escape(cfg.repo.split('/')[0])}.</p>"))
             parts = path[len(f"/{side.key}/"):].split("/")
+            if parts[0] == "docs":
+                return self.docs_page(side, path, login) if len(parts) > 1 else self.redirect(path + "/")
             if parts in ([""], ["index.html"]):
                 return self.send(200, side_dashboard(cfg, q, login, side))
             jobs = side_jobs(cfg, q, side)
@@ -3702,6 +3816,9 @@ def handler(cfg, q):
             body = self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 1 << 20))
             if self.path.startswith("/queue/api/results"):
                 return self.upload(body)
+            m = re.fullmatch(r"/queue/api/docs/([a-z0-9]+)", self.path.partition("?")[0])
+            if m and m[1] in SIDES:
+                return self.docs_upload(SIDES[m[1]], body)
             m = re.fullmatch(r"/queue/api/jobs/(\d+)/(files|claim|retry|spec|stream)", self.path.partition("?")[0])
             if m:
                 return self.from_node(int(m[1]), m[2], body)
