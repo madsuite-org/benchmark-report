@@ -1390,10 +1390,10 @@ class TestServer(Base):
                          [("cops", "1/1", "0", "1"), ("mittelmann", "1/1", "1", "1")])
         self.assertEqual(report([{"job": new["id"], "config": "madfuse_condensed", "label": "x"}, {"job": job["id"], "config": "madnlp", "label": "x"}])[0], 400)
         self.assertEqual([post({"config": c})[0] for c in ("madfuse", "other_shifted", "madfuse_shifted_B", "madfuseb_other", "xmadfuse_shifted")], [400] * 5)
-        # solver options: a configuration named by a hash of them, in the tables of their preset; a set whose name has another's in it
-        code, own = post({"options": "preset=shifted,mu_init=0.01", "sets": "acopf_api,acopf"}); self.assertEqual(code, 201, own)
+        # solver options: a configuration named by a hash of them, in the tables of their system; a set whose name has another's in it
+        code, own = post({"options": "system=augmented,mu_init=0.01", "sets": "acopf_api,acopf"}); self.assertEqual(code, 201, own)
         j_ = next(x for x in self.q.data["jobs"] if x["id"] == own["id"])
-        self.assertEqual((j_["config"], app.options_config("mu_init=0.01, preset=shifted".replace(" ", ""))), ("custom-" + hashlib.sha1(b"mu_init=0.01,preset=shifted").hexdigest()[:8],) * 2)
+        self.assertEqual((j_["config"], app.options_config("mu_init=0.01, system=augmented".replace(" ", ""))), ("custom-" + hashlib.sha1(b"mu_init=0.01,system=augmented").hexdigest()[:8],) * 2)
         meta_ = 'device = "cuda"\nhost = "n2"\n'
         body = self.make_tar({f"G/{s_}_{j_['config']}.csv{x}": t for s_ in ("acopf", "acopf_api") for x, t in (("", head + f"{s_}_1,1,9,2,1,0,900,0,1e-9,1e-9,0.1\n"), (".meta.toml", meta_))})
         self.assertEqual(self.request("POST", f"/queue/api/jobs/{own['id']}/files?node=n&state=running&host=n2", body,
@@ -1419,6 +1419,7 @@ class TestServer(Base):
             self.assertEqual(json.loads(data).get("todo", ["madfuse_condensed"]), ["madfuse_condensed"])
         code, mixed = report([{"job": new["id"], "config": "madfuse_condensed", "label": "x"}, {"job": amd["id"], "config": "madfuse_condensed", "label": "y"}]); self.assertEqual(code, 201, mixed)
         page = self.get(f"/madfuse/report-{mixed['id']}/", "alice")[1]
+        self.assertIn("both solvers use the augmented system", page)
         self.assertIn("Card, ROCm 6.0, instances 01234567</p>", page); self.assertNotIn("CUDA", page.split("<h2>R</h2>")[1])
         self.assertEqual([re.findall(r">(x|y)</th>", t) for t in page.split("<h2>")[1:3]], [["x"], ["y"]])
         self.assertIn("AMD GPU", app.job_details(self.cfg, j_))

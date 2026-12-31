@@ -158,13 +158,13 @@ class Side:
     configurations never compared with each other. `renamed`: the former names of configurations, with
     which the results of older jobs are the same configuration as those of newer ones. A private
     package's configurations have variants (`solver.variant_of`), each in the group of its own, that are not listed here.
-    `former`: the repository of its jobs that do not name theirs, from before it moved. `presets`: for a
-    package whose jobs take solver options, its `preset` option's values with the configuration each is
-    compared as, the first for options without one."""
+    `former`: the repository of its jobs that do not name theirs, from before it moved. `systems`: for a
+    package whose jobs take solver options, the values of its option `system` with the configuration each is
+    compared as, the first for options without one. `remark`: a sentence under its summaries."""
 
-    def __init__(self, key, name, repo, harness, default, sets, known, prefix, pages, configs, about="", devices=("cpu", "cuda"), private=False, apart=(), renamed={}, former="", default_config="default", presets=None):
+    def __init__(self, key, name, repo, harness, default, sets, known, prefix, pages, configs, about="", devices=("cpu", "cuda"), private=False, apart=(), renamed={}, former="", default_config="default", systems=None, remark=""):
         self.devices, self.private, self.apart, self.renamed = devices, private, apart, renamed
-        self.former, self.default_config, self.presets = former, default_config, presets
+        self.former, self.default_config, self.systems, self.remark = former, default_config, systems, remark
         self.key, self.name, self.repo, self.harness, self.default = key, name, repo, harness, default
         self.sets, self.known, self.prefix, self.pages, self.configs, self.about = sets, known, prefix, pages, configs, about
 
@@ -186,7 +186,8 @@ SIDES = {
                     renamed={"default": "madfuse_condensed", "shifted": "madfuse_shifted", "condensed": "madnlp_condensed", "madnlp": "madnlp_shifted",
                              "madnlp_condensed_preset": "madnlp_condensed"},
                     former="madsuite-org/MadFuse.jl", default_config="madfuse_condensed",
-                    presets={"condensed": "madfuse_condensed", "shifted": "madfuse_shifted"}),
+                    systems={"condensed": "madfuse_condensed", "augmented": "madfuse_shifted"},
+                    remark="In the condensed columns, both solvers use the augmented system for a model with long constraint rows."),
 }
 
 
@@ -214,12 +215,12 @@ def options_config(options):
 
 
 def renamed_of(side, jobs):
-    """`side.renamed`, with each of `jobs` that has solver options as a variant of the configuration of their preset."""
+    """`side.renamed`, with each of `jobs` that has solver options as a variant of the configuration of their system."""
     out = dict(side.renamed)
     for j in jobs:
-        if side.presets and j.get("options"):
-            preset = dict(p.split("=", 1) for p in split_options(j["options"]) or []).get("preset", next(iter(side.presets)))
-            out[options_config(j["options"])] = side.presets.get(preset, next(iter(side.presets.values()))) + "_" + options_config(j["options"])[7:]
+        if side.systems and j.get("options"):
+            system = dict(p.split("=", 1) for p in split_options(j["options"]) or []).get("system", next(iter(side.systems)))
+            out[options_config(j["options"])] = side.systems.get(system, next(iter(side.systems.values()))) + "_" + options_config(j["options"])[7:]
     return out
 
 
@@ -3167,13 +3168,13 @@ def handler(cfg, q):
                     # a package the app renders itself: its configurations, solver options if it takes them; its sets are its own
                     settings["config"] = str(data.get("config") or side.default_config)
                     configs_ = settings["config"].split(",")
-                    if settings["options"] and side.presets:
+                    if settings["options"] and side.systems:
                         problem = options_problem(settings["options"])
                         if problem:
                             return reply(400, {"error": problem})
                         settings["config"] = options_config(settings["options"])        # runs in place of a configuration with a name
-                    if not all(map(side.takes, configs_)) or settings["options"] and not side.presets or settings["harness"] or data.get("subset"):
-                        return reply(400, {"error": f"A {side.name} job takes devices, sets, instances, note, label{', options' if side.presets else ''} and a configuration of "
+                    if not all(map(side.takes, configs_)) or settings["options"] and not side.systems or settings["harness"] or data.get("subset"):
+                        return reply(400, {"error": f"A {side.name} job takes devices, sets, instances, note, label{', options' if side.systems else ''} and a configuration of "
                                                     + ", ".join(sorted(side.configs)) + "."})
                     settings["devices"] = settings["devices"] if data.get("devices") else ",".join(d for d in side.devices if d != "amdgpu")        # that one when asked
                     devices = settings["devices"].split(",")
@@ -3650,7 +3651,7 @@ def handler(cfg, q):
             if j is not None and parts[1] == "data":
                 return self.exa_data(path, login, j, root_of(j), "/".join(parts[2:]))
             if page == "index.html":
-                content = side.pages.summary_page(cols)
+                content = side.pages.summary_page(cols) + (f'<p class="m">{html.escape(side.remark)}</p>' if side.remark and cols.machines else "")
             else:
                 m = re.fullmatch(rf"({solverpages.SET_NAME})\.html", page)
                 if not (m and m[1] in cols.sets):
