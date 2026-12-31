@@ -1270,7 +1270,9 @@ class TestServer(Base):
         self.assertEqual((first["config"], first["sets"], app.repo_of(self.cfg, first)), ("madfuse_condensed", "acopf,cops,mittelmann,cutest", "madsuite-org/madfuse"))
         # configurations of older jobs, which no new job can have, and the repository they were of
         side = app.SIDES["madfuse"]; was = side.configs; self.addCleanup(setattr, side, "configs", was)
-        side.configs = was | {"default", "tuned", "shifted", "condensed", "madnlp_condensed", "madnlp_shifted"}
+        self.assertEqual([post({"config": c})[0] for c in ("madnlp", "madnlp_condensed_preset", "madfuse_condensed,madnlp")], [400] * 3)
+        self.assertEqual(post({"sets": "quick", "config": "madfuse_condensed,madfuse_shifted"})[0], 201)
+        side.configs = was | {"default", "tuned", "shifted", "condensed", "madnlp", "madnlp_condensed", "madnlp_condensed_preset", "madnlp_shifted"}
         code, named = post({"sets": "mittelmann"}); self.assertEqual(code, 201, named)          # a set run only when named
         self.assertEqual(next(x for x in self.q.data["jobs"] if x["id"] == named["id"])["sets"], "mittelmann")
         self.assertEqual(post({"sets": "cutest"})[0], 201)

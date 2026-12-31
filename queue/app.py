@@ -179,8 +179,8 @@ SIDES = {
                    "netlib,mm,miplib", {"netlib", "mm", "miplib", "smoke"}, "ipm", solverpages, {"default", "highs"},
                    "LP and QP interior point solver: solve times, iterations and failures, with HiGHS as the reference"),
     "madfuse": Side("madfuse", "MadFuse", "madsuite-org/madfuse", "https://github.com/madsuite-org/madfuse", "main",
-                    "acopf,cops,mittelmann,cutest", {"acopf", "cops", "mittelmann", "cutest", "smoke", "acopf_api", "acopf_sad", "luksan"}, "fuse", solverpages,
-                    {"madfuse_condensed", "madfuse_shifted", "madnlp", "madnlp_condensed_preset"},
+                    "acopf,cops,mittelmann,cutest", {"acopf", "cops", "mittelmann", "cutest", "smoke", "quick", "acopf_api", "acopf_sad", "luksan"}, "fuse", solverpages,
+                    {"madfuse_condensed", "madfuse_shifted"},           # MadNLP is a column of a report, from the jobs that ran it
                     devices=("cuda", "amdgpu"), private=True,
                     apart=(("madfuse_condensed", "tuned", "madnlp_condensed"), ("madfuse_shifted", "madnlp_shifted")),
                     renamed={"default": "madfuse_condensed", "shifted": "madfuse_shifted", "condensed": "madnlp_condensed", "madnlp": "madnlp_shifted",
