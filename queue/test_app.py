@@ -780,6 +780,17 @@ class TestServer(Base):
         self.assertEqual(send(self.make_tar(site), given["token"])[0], 201)
         self.assertIn("Second", self.get("/madfuse/docs/", "alice")[1]); self.assertEqual(self.get("/madfuse/docs/old.html", "alice")[0], 404)
         self.assertEqual([f for f in os.listdir(self.cfg.uploads) if f.startswith(".")], [])
+        # the coverage report, beside it: the same token, and neither upload touches the other
+        self.assertEqual(self.get("/madfuse/coverage/", "alice")[0], 404)
+        body = self.make_tar({"index.html": "<h1>Covered</h1>", "src/a.hpp.gcov.html": "lines"}); auth = {"Authorization": "Bearer " + given["token"], "Content-Length": str(len(body))}
+        self.assertEqual(self.request("POST", "/queue/api/docs/madfuse/coverage", body, {**auth, "Authorization": "Bearer no"})[0], 401)
+        code, _, out = self.request("POST", "/queue/api/docs/madfuse/coverage", body, auth); self.assertEqual(code, 201, out)
+        self.assertTrue(json.loads(out)["url"].endswith("/madfuse/coverage/"))
+        self.assertEqual(self.get("/madfuse/coverage/src/a.hpp.gcov.html", "alice"), (200, "lines"))
+        self.assertEqual([self.get("/madfuse/coverage/", who)[0] for who in ("eve", "olga")], [403, 403]); self.assertNotIn("Covered", self.get("/madfuse/coverage/")[1])
+        self.assertIn("Second", self.get("/madfuse/docs/", "alice")[1])
+        self.assertEqual(send(self.make_tar(site), given["token"])[0], 201); self.assertIn("Covered", self.get("/madfuse/coverage/", "alice")[1])
+        self.assertEqual(self.request("POST", "/queue/api/docs/madfuse/other", body, auth)[0], 401)
         self.call_api("POST", "/queue/api/docs/madfuse/token", {}, token="tok-alice")
         self.assertEqual(send(self.make_tar(site), given["token"])[0], 401)                            # the one before has ended
 

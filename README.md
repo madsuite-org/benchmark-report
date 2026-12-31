@@ -15,7 +15,8 @@ which also defines the instances and the result format. This README is for worki
   runs no benchmark itself. It also serves a package's documentation at `/<package>/docs/`, to those
   who may sign in: a `.tar.gz` of a static site with `index.html` at its top, sent to
   `POST /queue/api/docs/<package>` with the token that `POST /queue/api/docs/<package>/token` gives a
-  member (a new one ends the one before). Tests: `queue/test_app.py`.
+  member (a new one ends the one before). `POST /queue/api/docs/<package>/coverage`, with the same
+  token, does so for a coverage report at `/<package>/coverage/`. Tests: `queue/test_app.py`.
 - `src/`, `bin/serve.jl`: the builder (Julia), which turns result folders (a run's, merged from its
   nodes, in the uploads root; the archive of master's results) into the pages: a run's or a
   report's summary, a page per set, profiles, the list of runs and reports. It rebuilds a page when

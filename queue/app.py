@@ -1253,12 +1253,15 @@ DOCS_KINDS = (".html", ".css", ".js", ".json", ".xml", ".txt", ".map", ".svg", "
 DOCS_LIMIT = 64 << 20
 
 
-def docs_dir(cfg, side):
-    return os.path.join(cfg.uploads, f"docs-{side.key}")
+DOCS_PARTS = ("docs", "coverage")    # /<package>/docs/ and /<package>/coverage/: each is sent and replaced on its own
 
 
-def receive_docs(cfg, archive_path, side):
-    """The built documentation of a package, a .tar.gz with index.html at its top, in place of what was
+def docs_dir(cfg, side, part="docs"):
+    return os.path.join(cfg.uploads, f"{part}-{side.key}")
+
+
+def receive_docs(cfg, archive_path, side, part="docs"):
+    """The built documentation of a package, or its coverage report, a .tar.gz with index.html at its top, in place of what was
     there: regular files of the kinds a static site has. An error, or None."""
     work = tempfile.mkdtemp(dir=cfg.uploads, prefix=".docs-")
     try:
@@ -1283,7 +1286,7 @@ def receive_docs(cfg, archive_path, side):
         if not os.path.isfile(os.path.join(work, "index.html")):
             return "There is no index.html at the top of the archive."
         os.chmod(work, 0o755)
-        target, old = docs_dir(cfg, side), work + ".old"
+        target, old = docs_dir(cfg, side, part), work + ".old"
         with DOCS_LOCK:
             if os.path.isdir(target):
                 os.rename(target, old)
@@ -3088,8 +3091,8 @@ def handler(cfg, q):
                 return reply(400, {"error": problem})
             return reply(201, {"report": f"{cfg.reports}/{folder}/", "folder": folder})
 
-        def docs_upload(self, side, first):
-            """POST /queue/api/docs/<package>, the body a .tar.gz of its built documentation, with the
+        def docs_upload(self, side, part, first):
+            """POST /queue/api/docs/<package>, or .../coverage for that part, the body a .tar.gz of its built documentation, with the
             token POST /queue/api/docs/<package>/token gave out: what a workflow of its repository holds."""
             reply = lambda code, data: self.send(code, json.dumps(data), kind="application/json")
             got = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
@@ -3111,29 +3114,29 @@ def handler(cfg, q):
                             break
                         out.write(chunk)
                         left -= len(chunk)
-                problem = receive_docs(cfg, path, side)
+                problem = receive_docs(cfg, path, side, part)
             finally:
                 os.remove(path)
-            return reply(400, {"error": problem}) if problem else reply(201, {"url": f"{side_base(cfg, side)}/docs/"})
+            return reply(400, {"error": problem}) if problem else reply(201, {"url": f"{side_base(cfg, side)}/{part}/"})
 
-        def docs_page(self, side, path, login):
+        def docs_page(self, side, part, path, login):
             """A file of a package's documentation. Its scripts may read the documentation and nothing else here."""
-            root = os.path.realpath(docs_dir(cfg, side)) if cfg.uploads else ""
+            root = os.path.realpath(docs_dir(cfg, side, part)) if cfg.uploads else ""
             if not root or not os.path.isdir(root):
-                return self.send(404, shell(cfg, login, "Not found", f"<p>There is no documentation of {html.escape(side.name)} here yet.</p>"))
-            target = os.path.realpath(os.path.join(root, urllib.parse.unquote(path[len(f"/{side.key}/docs/"):])))
+                return self.send(404, shell(cfg, login, "Not found", f"<p>There is no {"documentation" if part == "docs" else part + " report"} of {html.escape(side.name)} here yet.</p>"))
+            target = os.path.realpath(os.path.join(root, urllib.parse.unquote(path[len(f"/{side.key}/{part}/"):])))
             if os.path.isdir(target):
                 if not path.endswith("/"):
                     return self.redirect(path + "/")
                 target = os.path.join(target, "index.html")
             if not target.startswith(root + os.sep) or not os.path.isfile(target):
-                return self.send(404, shell(cfg, login, "Not found", f'<p>There is no such page. <a href="/{side.key}/docs/">Start of the documentation</a></p>'))
+                return self.send(404, shell(cfg, login, "Not found", f'<p>There is no such page. <a href="/{side.key}/{part}/">First page</a></p>'))
             with open(target, "rb") as f:
                 data = f.read()
             kind = mimetypes.guess_type(target)[0] or "application/octet-stream"
             if kind.startswith("text/") or kind in ("application/javascript", "application/json"):
                 kind += "; charset=utf-8"
-            here = f"{side_base(cfg, side)}/docs/"
+            here = f"{side_base(cfg, side)}/{part}/"
             self.send_response(200)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(data)))
@@ -3761,8 +3764,8 @@ def handler(cfg, q):
             if not q.reads(login, side.key):
                 return self.send(403, shell(cfg, login, "No access", f"<p>{html.escape(side.name)} is for members of {html.escape(side.repo.split('/')[0])}, and {html.escape(login)} is not one.</p>"))
             parts = path[len(f"/{side.key}/"):].split("/")
-            if parts[0] == "docs":
-                return self.docs_page(side, path, login) if len(parts) > 1 else self.redirect(path + "/")
+            if parts[0] in DOCS_PARTS:
+                return self.docs_page(side, parts[0], path, login) if len(parts) > 1 else self.redirect(path + "/")
             if parts in ([""], ["index.html"]):
                 return self.send(200, side_dashboard(cfg, q, login, side))
             jobs = side_jobs(cfg, q, side)
@@ -3843,9 +3846,9 @@ def handler(cfg, q):
             body = self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 1 << 20))
             if self.path.startswith("/queue/api/results"):
                 return self.upload(body)
-            m = re.fullmatch(r"/queue/api/docs/([a-z0-9]+)", self.path.partition("?")[0])
+            m = re.fullmatch(r"/queue/api/docs/([a-z0-9]+)(?:/(coverage))?", self.path.partition("?")[0])
             if m and m[1] in SIDES:
-                return self.docs_upload(SIDES[m[1]], body)
+                return self.docs_upload(SIDES[m[1]], m[2] or "docs", body)
             m = re.fullmatch(r"/queue/api/jobs/(\d+)/(files|claim|retry|spec|stream)", self.path.partition("?")[0])
             if m:
                 return self.from_node(int(m[1]), m[2], body)
