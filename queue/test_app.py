@@ -816,9 +816,9 @@ class TestServer(Base):
         code, to, *_ = ask(there, s("alice"), "x"); self.assertEqual(code, 303); self.assertTrue(to.startswith(f"https://{H}/_signin?t="))
         code, back, _, headers = ask(to.removeprefix(f"https://{H}")); self.assertEqual((code, back), (303, "/docs/a.css"))
         mine = headers["Set-Cookie"].partition(";")[0]
-        self.assertEqual([ask(p, mine)[2] for p in ("/", "/docs/", "/docs/a.css", "/a.css", "/coverage/", "/coverage/a.css")], ["The intro", "The docs", "x{}", "x{}", "Covered", "x{}"])
+        self.assertEqual([ask(p, mine)[2] for p in ("/", "/docs/dev/", "/docs/dev/a.css", "/a.css", "/coverage/", "/coverage/a.css")], ["The intro", "The docs", "x{}", "x{}", "Covered", "x{}"])
         self.assertEqual(ask("/coverage", mine)[:2], (303, "/coverage/")); self.assertEqual(ask("/coverage/")[0], 303); self.assertIn(f"script-src https://{H}/coverage/ ", ask("/coverage/", mine)[3]["Content-Security-Policy"])
-        self.assertIn(f"script-src https://{H}/docs/ ", ask("/docs/", mine)[3]["Content-Security-Policy"])
+        self.assertIn(f"script-src https://{H}/docs/ ", ask("/docs/dev/", mine)[3]["Content-Security-Policy"])
         self.assertEqual(ask("/docs", mine)[:2], (303, "/docs/")); self.assertEqual([ask(p, mine)[0] for p in ("/nothing", "/..%2fdocs-madfuse/index.html", "/coveragex/", "/madnlp/")], [404] * 4)
         # nothing of the app is on that host, and neither site's session is the other's; a ticket is for its host and use
         self.assertEqual([ask("/queue/api/jobs", mine, method=m)[0] for m in ("GET", "POST", "PATCH", "DELETE")], [404, 405, 405, 405])
@@ -837,7 +837,26 @@ class TestServer(Base):
         # each part opens by itself
         self.addCleanup(setattr, side, "open", side.open)
         side.open = ("site",); self.assertEqual((ask("/")[2], ask("/docs/")[0], ask("/coverage/")[0]), ("The intro", 303, 303))
-        side.open = ("docs",); self.assertEqual((ask("/")[0], ask("/docs/")[2]), (303, "The docs"))
+        side.open = ("docs",); self.assertEqual((ask("/")[0], ask("/docs/dev/")[2]), (303, "The docs"))
+        side.open = ()
+        # its documentation by version: dev alone at first
+        go = lambda p: ask(p, mine)[:2]; read = lambda p: ask(p, mine)[2]
+        def send(version, text, want=201):
+            body = self.make_tar({"index.html": text, "usage.html": "use " + text})
+            code, _, out = self.request("POST", "/queue/api/docs/madfuse" + version, body, {"Authorization": "Bearer " + token, "Content-Length": str(len(body))})
+            self.assertEqual(code, want, out); return json.loads(out)
+        self.assertEqual([go(p) for p in ("/docs/", "/docs/usage.html", "/docs/dev")], [(303, "/docs/dev/"), (303, "/docs/dev/usage.html"), (303, "/docs/dev/")])
+        self.assertEqual([go(p)[0] for p in ("/docs/stable/", "/docs/v0.1/")], [404, 404]); self.assertEqual(json.loads(read("/docs/versions.json")), {"stable": None, "versions": [], "dev": True})
+        self.assertEqual(send("/v0.9.1", "nine")["url"], f"https://{H}/docs/v0.9/"); self.assertEqual(send("/v0.10", "ten")["url"], f"https://{H}/docs/v0.10/"); self.assertEqual(send("/dev", "main")["url"], f"https://{H}/docs/dev/")
+        self.assertEqual([read(f"/docs/{v}/usage.html") for v in ("dev", "stable", "v0.10", "v0.9")], ["use main", "use ten", "use ten", "use nine"])       # v0.10 is after v0.9
+        send("/v0.9.2", "nine again"); self.assertEqual([read(f"/docs/{v}/") for v in ("stable", "v0.9", "dev")], ["ten", "nine again", "main"])
+        self.assertEqual([go(p) for p in ("/docs/", "/docs/usage.html", "/docs/stable")], [(303, "/docs/stable/"), (303, "/docs/stable/usage.html"), (303, "/docs/stable/")])
+        self.assertEqual(json.loads(read("/docs/versions.json")), {"stable": "v0.10", "versions": ["v0.10", "v0.9"], "dev": True})
+        for bad in ("/v1.0.0-rc1", "/v1", "/vx.y", "/v1.2.3.4"):
+            self.assertIn("prerelease", send(bad, "x", 400)["error"])
+        self.assertEqual([ask(p)[0] for p in ("/docs/v0.9/", "/docs/stable/", "/docs/versions.json")], [303] * 3)      # members alone, as before
+        self.assertEqual([go(p)[0] for p in ("/docs/stable/..%2f..%2fdocs-madfuse/index.html", "/docs/v0.9/nothing.html")], [404, 404])
+        self.assertEqual((read("/"), read("/coverage/")), ("The intro", "Covered"))
 
     def test_a_job_can_allow_more_failures_in_a_row(self):
         self.cfg.uploads = os.path.join(self.dir, "up"); os.makedirs(self.cfg.uploads)

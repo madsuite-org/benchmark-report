@@ -1292,6 +1292,13 @@ def docs_dir(cfg, side, part="docs"):
     return os.path.join(cfg.uploads, f"{part}-{side.key}")
 
 
+def docs_versions(cfg, side):
+    """The released versions of a package's documentation, `v1.2`, newest first. Each is a part of its own,
+    `docs-v1.2`; `docs` is that of its default branch, `dev`."""
+    found = (re.fullmatch(rf"docs-(v\d+\.\d+)-{side.key}", n) for n in (os.listdir(cfg.uploads) if cfg.uploads and os.path.isdir(cfg.uploads) else ()))
+    return sorted((m[1] for m in found if m), key=lambda v: tuple(map(int, v[1:].split("."))), reverse=True)
+
+
 def receive_docs(cfg, archive_path, side, part="docs"):
     """The built documentation of a package, or its coverage report, a .tar.gz with index.html at its top, in place of what was
     there: regular files of the kinds a static site has. An error, or None."""
@@ -3188,13 +3195,21 @@ def handler(cfg, q):
             return reply(201, {"report": f"{cfg.reports}/{folder}/", "folder": folder})
 
         def docs_upload(self, side, part, first):
-            """POST /queue/api/docs/<package>, or .../coverage or .../site (`Side.host`) for that part, the body a .tar.gz of its built documentation, with the
+            """POST /queue/api/docs/<package>, or .../coverage or .../site (`Side.host`) for that part, or .../dev (the same as none) or .../v1.2.3 for that version of it (shown as v1.2), the body a .tar.gz of its built documentation, with the
             token POST /queue/api/docs/<package>/token gave out: what a workflow of its repository holds."""
             reply = lambda code, data: self.send(code, json.dumps(data), kind="application/json")
             got = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
             want = q.data.get("docs_tokens", {}).get(side.key, "")
             if not want or not hmac.compare_digest(hashlib.sha256(got.encode()).hexdigest(), want):
                 return reply(401, {"error": "That is not the token of this documentation."})
+            shown = part
+            if part in ("docs", "dev"):
+                part, shown = "docs", "docs/dev" if side.host else "docs"
+            elif part not in (*DOCS_PARTS, "site"):
+                m = re.fullmatch(r"(v\d+\.\d+)(?:\.\d+)?", part)
+                if not m or not side.host:
+                    return reply(400, {"error": "A version is dev, v1.2 or v1.2.3: a prerelease has no documentation of its own."})
+                part, shown = f"docs-{m[1]}", f"docs/{m[1]}"
             if not cfg.uploads:
                 return reply(503, {"error": "Uploads are not set up on this server."})
             left = int(self.headers.get("Content-Length", 0)) - len(first)
@@ -3213,7 +3228,7 @@ def handler(cfg, q):
                 problem = receive_docs(cfg, path, side, part)
             finally:
                 os.remove(path)
-            return reply(400, {"error": problem}) if problem else reply(201, {"url": (f"https://{side.host}/" if side.host else side_base(cfg, side) + "/") + ("" if part == "site" else part + "/")})
+            return reply(400, {"error": problem}) if problem else reply(201, {"url": (f"https://{side.host}/" if side.host else side_base(cfg, side) + "/") + ("" if part == "site" else shown + "/")})
 
         def site_of(self):
             """The package whose own site this request is for, or None: the benchmark site."""
@@ -3240,6 +3255,21 @@ def handler(cfg, q):
                 if not q.reads(who[0], side.key):
                     return self.send(403, site_note(side, f"This site is for members of {html.escape(side.repo.split('/')[0])}."))
             here = "/" if part == "site" else f"/{part}/"
+            if part == "docs":
+                # /docs/dev/, /docs/v1.2/ and /docs/stable/, the newest of those; an address without a version leads to
+                # the default. /docs/versions.json is for the pages' own switch between them
+                versions, (version, slash, name_) = docs_versions(cfg, side), path[len(here):].partition("/")
+                default = "stable" if versions else "dev"
+                if path == "/docs/versions.json":
+                    return self.send(200, json.dumps({"stable": versions[0] if versions else None, "versions": versions, "dev": os.path.isdir(docs_dir(cfg, side))}), kind="application/json")
+                if not re.fullmatch(r"dev|stable|v\d+\.\d+", version):
+                    return self.redirect(f"/docs/{default}/{path[len(here):]}")
+                if not slash:
+                    return self.redirect(path + "/")
+                which = versions[0] if version == "stable" and versions else version
+                if which not in ("dev", *versions):
+                    return self.send(404, site_note(side, f'There is no such version of the documentation. <a href="/docs/{default}/">Documentation</a>'))
+                return self.docs_file(side, "docs" if which == "dev" else f"docs-{which}", path, name_, f"https://{side.host}{here}", f"/docs/{version}/", lambda text: site_note(side, text))
             return self.docs_file(side, part, path, path[len(here):], f"https://{side.host}{here}", here, lambda text: site_note(side, text))
 
         def docs_page(self, side, part, path, login):
@@ -3998,7 +4028,7 @@ def handler(cfg, q):
             body = self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 1 << 20))
             if self.path.startswith("/queue/api/results"):
                 return self.upload(body)
-            m = re.fullmatch(r"/queue/api/docs/([a-z0-9]+)(?:/(coverage|site))?", self.path.partition("?")[0])
+            m = re.fullmatch(r"/queue/api/docs/([a-z0-9]+)(?:/(coverage|site|dev|v[A-Za-z0-9.+-]{1,40}))?", self.path.partition("?")[0])
             if m and m[1] in SIDES:
                 return self.docs_upload(SIDES[m[1]], m[2] or "docs", body)
             m = re.fullmatch(r"/queue/api/jobs/(\d+)/(files|claim|retry|spec|stream)", self.path.partition("?")[0])
