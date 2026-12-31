@@ -794,6 +794,46 @@ class TestServer(Base):
         self.call_api("POST", "/queue/api/docs/madfuse/token", {}, token="tok-alice")
         self.assertEqual(send(self.make_tar(site), given["token"])[0], 401)                            # the one before has ended
 
+    def test_a_package_has_a_site_of_its_own(self):
+        """madfuse.madsuite.org: the introduction at /, the documentation at /docs/, for members, each to be opened by itself."""
+        self.cfg.uploads = os.path.join(self.dir, "up"); os.makedirs(self.cfg.uploads)
+        side = app.SIDES["madfuse"]; H = side.host
+        token = self.call_api("POST", "/queue/api/docs/madfuse/token", {}, token="tok-alice")[1]["token"]
+        for part, text in (("", "The docs"), ("/site", "The intro")):
+            body = self.make_tar({"index.html": text, "a.css": "x{}"})
+            code, _, out = self.request("POST", "/queue/api/docs/madfuse" + part, body, {"Authorization": "Bearer " + token, "Content-Length": str(len(body))}); self.assertEqual(code, 201, out)
+        self.assertEqual(json.loads(out)["url"], f"https://{H}/")
+        def ask(path, cookie="", host=H, method="GET"):
+            code, headers, out = self.request(method, path, headers={"Host": host, **({"Cookie": cookie} if cookie else {})})
+            return code, headers.get("Location", ""), out.decode(), headers
+        # who is not signed in there is sent to the benchmark site, which hands its sign-in over
+        code, to, out, _ = ask("/docs/a.css"); self.assertEqual((code, to, out), (303, "https://x/queue/site?site=madfuse&to=%2Fdocs%2Fa.css", ""))
+        there = to.removeprefix("https://x")
+        s = lambda who: f"s={app.new_session(self.cfg, who)}"
+        code, _, page, headers = ask(there, host="x"); self.assertIn("Sign in with GitHub", page); self.assertIn("n=madfuse|/docs/a.css;", headers["Set-Cookie"])
+        self.assertEqual([ask(there, s(who), "x")[0] for who in ("eve", "olga")], [403, 403])
+        code, to, *_ = ask(there, s("alice"), "x"); self.assertEqual(code, 303); self.assertTrue(to.startswith(f"https://{H}/_signin?t="))
+        code, back, _, headers = ask(to.removeprefix(f"https://{H}")); self.assertEqual((code, back), (303, "/docs/a.css"))
+        mine = headers["Set-Cookie"].partition(";")[0]
+        self.assertEqual([ask(p, mine)[2] for p in ("/", "/docs/", "/docs/a.css", "/a.css")], ["The intro", "The docs", "x{}", "x{}"])
+        self.assertIn(f"script-src https://{H}/docs/ ", ask("/docs/", mine)[3]["Content-Security-Policy"])
+        self.assertEqual(ask("/docs", mine)[:2], (303, "/docs/")); self.assertEqual([ask(p, mine)[0] for p in ("/nothing", "/..%2fdocs-madfuse/index.html", "/coverage/", "/madnlp/")], [404] * 4)
+        # nothing of the app is on that host, and neither site's session is the other's; a ticket is for its host and use
+        self.assertEqual([ask("/queue/api/jobs", mine, method=m)[0] for m in ("GET", "POST", "PATCH", "DELETE")], [404, 405, 405, 405])
+        value = mine.partition("=")[2]
+        self.assertEqual(ask("/", "r=" + s("alice")[2:])[0], 303); self.assertNotIn("The docs", ask("/madfuse/docs/", "s=" + value, "x")[2])
+        self.assertEqual([ask("/_signin?t=" + t)[0] for t in (value, "", "a.b", app.site_ticket(self.cfg, side, "sign_in", "alice", "//evil.org", seconds=60), app.site_ticket(self.cfg, side, "sign_in", "alice", "/", seconds=-1))], [400] * 5)
+        self.assertEqual(ask("/queue/site?site=madfuse&to=//evil.org", s("alice"), "x")[0], 404); self.assertEqual(ask("/queue/site?site=madipm&to=/", s("alice"), "x")[0], 404)
+        for who in ("eve", "olga"):          # a session outlives a membership: asked at every page
+            self.assertEqual(ask("/", "r=" + app.site_ticket(self.cfg, side, "session", who, seconds=60))[0], 403)
+        # after signing in with GitHub, on to where it was asked for
+        code, headers, _ = self.request("GET", "/queue/callback?code=code-alice&state=q", headers={"Cookie": "o=q; n=madfuse|/docs/a.css"})
+        self.assertEqual((code, headers["Location"]), (303, "https://x/queue/site?site=madfuse&to=%2Fdocs%2Fa.css"))
+        # each part opens by itself
+        self.addCleanup(setattr, side, "open", side.open)
+        side.open = ("site",); self.assertEqual((ask("/")[2], ask("/docs/")[0]), ("The intro", 303))
+        side.open = ("docs",); self.assertEqual((ask("/")[0], ask("/docs/")[2]), (303, "The docs"))
+
     def test_a_job_can_allow_more_failures_in_a_row(self):
         self.cfg.uploads = os.path.join(self.dir, "up"); os.makedirs(self.cfg.uploads)
         code, job = self.call_api("POST", "/queue/api/jobs", {"external": True, "master": True, "devices": "cuda"}, token="tok-alice")

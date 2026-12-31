@@ -160,9 +160,12 @@ class Side:
     package's configurations have variants (`solver.variant_of`), each in the group of its own, that are not listed here.
     `former`: the repository of its jobs that do not name theirs, from before it moved. `systems`: for a
     package whose jobs take solver options, the values of its option `system` with the configuration each is
-    compared as, the first for options without one. `remark`: a sentence under its summaries."""
+    compared as, the first for options without one. `remark`: a sentence under its summaries.
+    `host`: the name of a site of its own, an introduction at / and the documentation at /docs/; `open`: which of
+    the two (`site`, `docs`) anyone may read, the rest being for those who may read the package."""
 
-    def __init__(self, key, name, repo, harness, default, sets, known, prefix, pages, configs, about="", devices=("cpu", "cuda"), private=False, apart=(), renamed={}, former="", default_config="default", systems=None, remark=""):
+    def __init__(self, key, name, repo, harness, default, sets, known, prefix, pages, configs, about="", devices=("cpu", "cuda"), private=False, apart=(), renamed={}, former="", default_config="default", systems=None, remark="", host="", open=()):
+        self.host, self.open = host, open
         self.devices, self.private, self.apart, self.renamed = devices, private, apart, renamed
         self.former, self.default_config, self.systems, self.remark = former, default_config, systems, remark
         self.key, self.name, self.repo, self.harness, self.default = key, name, repo, harness, default
@@ -187,6 +190,7 @@ SIDES = {
                              "madnlp_condensed_preset": "madnlp_condensed"},
                     former="madsuite-org/MadFuse.jl", default_config="madfuse_condensed",
                     systems={"condensed": "madfuse_condensed", "augmented": "madfuse_shifted"},
+                    host="madfuse.madsuite.org",
                     remark="In the condensed columns, both solvers use the augmented system for a model with long constraint rows."),
 }
 
@@ -1254,6 +1258,33 @@ DOCS_LIMIT = 64 << 20
 
 
 DOCS_PARTS = ("docs", "coverage")    # /<package>/docs/ and /<package>/coverage/: each is sent and replaced on its own
+
+
+SITE_SESSION = 14 * 86400
+
+
+def site_ticket(cfg, side, use, *fields, seconds):
+    """What says who reads a package's own site (`Side.host`), for `use` alone: the app's session is neither
+    known to that host nor made by it. `sign_in`: a minute, to hand over a sign-in; `session`: its cookie."""
+    payload = base64.urlsafe_b64encode("|".join([*fields, str(int(time.time()) + seconds)]).encode()).decode()
+    return payload + "." + sign(cfg, f"{side.host}|{use}|{payload}")
+
+
+def site_ticket_of(cfg, side, use, value):
+    """The fields of a `site_ticket`, or None."""
+    payload, _, mac = (value or "").partition(".")
+    if not mac or not hmac.compare_digest(sign(cfg, f"{side.host}|{use}|{payload}"), mac):
+        return None
+    *fields, until = base64.urlsafe_b64decode(payload).decode().split("|")
+    return fields if int(until) > time.time() else None
+
+
+SITE_PATH = re.compile(r"/(?:[A-Za-z0-9_.+@%-][A-Za-z0-9_./+@%-]*)?")      # a path of a site, never //another.host
+
+
+def site_note(side, text):
+    return (f'<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{html.escape(side.name)}</title>'
+            f'<body style="font-family:system-ui,sans-serif;max-width:36em;margin:4em auto;padding:0 1em"><h1>{html.escape(side.name)}</h1><p>{text}</p></body></html>')
 
 
 def docs_dir(cfg, side, part="docs"):
@@ -3152,7 +3183,7 @@ def handler(cfg, q):
             return reply(201, {"report": f"{cfg.reports}/{folder}/", "folder": folder})
 
         def docs_upload(self, side, part, first):
-            """POST /queue/api/docs/<package>, or .../coverage for that part, the body a .tar.gz of its built documentation, with the
+            """POST /queue/api/docs/<package>, or .../coverage or .../site (`Side.host`) for that part, the body a .tar.gz of its built documentation, with the
             token POST /queue/api/docs/<package>/token gave out: what a workflow of its repository holds."""
             reply = lambda code, data: self.send(code, json.dumps(data), kind="application/json")
             got = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
@@ -3177,26 +3208,57 @@ def handler(cfg, q):
                 problem = receive_docs(cfg, path, side, part)
             finally:
                 os.remove(path)
-            return reply(400, {"error": problem}) if problem else reply(201, {"url": f"{side_base(cfg, side)}/{part}/"})
+            return reply(400, {"error": problem}) if problem else reply(201, {"url": f"https://{side.host}/" if part == "site" else f"{side_base(cfg, side)}/{part}/"})
+
+        def site_of(self):
+            """The package whose own site this request is for, or None: the benchmark site."""
+            host = self.headers.get("Host", "").partition(":")[0].lower()
+            return next((x for x in SIDES.values() if x.host and x.host == host), None)
+
+        def site_page(self, side, path, args):
+            """A package's own site: its introduction at / and its documentation at /docs/, nothing else of
+            the app. Each part is for those who may read the package until it is in `side.open`."""
+            if path == "/robots.txt":
+                return self.send(200, "User-agent: *\nDisallow: /\n", kind="text/plain; charset=utf-8")
+            if path == "/_signin":
+                got = site_ticket_of(cfg, side, "sign_in", args.get("t", [""])[0])
+                if got is None or not SITE_PATH.fullmatch(got[1]):
+                    return self.send(400, site_note(side, 'That sign-in has expired. <a href="/">Try again</a>'))
+                return self.redirect(got[1], [("Set-Cookie", f"r={site_ticket(cfg, side, 'session', got[0], seconds=SITE_SESSION)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={SITE_SESSION}")])
+            if path == "/docs":
+                return self.redirect("/docs/")
+            part = "docs" if path.startswith("/docs/") else "site"
+            if part not in side.open:
+                who = site_ticket_of(cfg, side, "session", self.cookie("r"))
+                if who is None:
+                    return self.redirect(f"{cfg.base}/site?" + urllib.parse.urlencode({"site": side.key, "to": path if SITE_PATH.fullmatch(path) else "/"}))
+                if not q.reads(who[0], side.key):
+                    return self.send(403, site_note(side, f"This site is for members of {html.escape(side.repo.split('/')[0])}."))
+            here = "/docs/" if part == "docs" else "/"
+            return self.docs_file(side, part, path, path[len(here):], f"https://{side.host}{here}", here, lambda text: site_note(side, text))
 
         def docs_page(self, side, part, path, login):
-            """A file of a package's documentation. Its scripts may read the documentation and nothing else here."""
+            """A file of a package's documentation, on the benchmark site."""
+            here = f"/{side.key}/{part}/"
+            return self.docs_file(side, part, path, path[len(here):], f"{side_base(cfg, side)}/{part}/", here, lambda text: shell(cfg, login, "Not found", f"<p>{text}</p>"))
+
+        def docs_file(self, side, part, path, name_, here, first, note):
+            """File `name_` of what was sent as `part`. Its scripts may read the files at `here` and nothing else."""
             root = os.path.realpath(docs_dir(cfg, side, part)) if cfg.uploads else ""
             if not root or not os.path.isdir(root):
-                return self.send(404, shell(cfg, login, "Not found", f"<p>There is no {"documentation" if part == "docs" else part + " report"} of {html.escape(side.name)} here yet.</p>"))
-            target = os.path.realpath(os.path.join(root, urllib.parse.unquote(path[len(f"/{side.key}/{part}/"):])))
+                return self.send(404, note(f"There is no {dict(docs='documentation', site='page').get(part, part + ' report')} of {html.escape(side.name)} here yet."))
+            target = os.path.realpath(os.path.join(root, urllib.parse.unquote(name_)))
             if os.path.isdir(target):
                 if not path.endswith("/"):
                     return self.redirect(path + "/")
                 target = os.path.join(target, "index.html")
             if not target.startswith(root + os.sep) or not os.path.isfile(target):
-                return self.send(404, shell(cfg, login, "Not found", f'<p>There is no such page. <a href="/{side.key}/{part}/">First page</a></p>'))
+                return self.send(404, note(f'There is no such page. <a href="{first}">First page</a>'))
             with open(target, "rb") as f:
                 data = f.read()
             kind = mimetypes.guess_type(target)[0] or "application/octet-stream"
             if kind.startswith("text/") or kind in ("application/javascript", "application/json"):
                 kind += "; charset=utf-8"
-            here = f"{side_base(cfg, side)}/{part}/"
             self.send_response(200)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(data)))
@@ -3730,6 +3792,9 @@ def handler(cfg, q):
         def do_GET(self):
             path, _, query = self.path.partition("?")
             args = urllib.parse.parse_qs(query)
+            own = self.site_of()
+            if own:
+                return self.site_page(own, path, args)
             m = re.fullmatch(r"/queue/api/jobs/(\d+)/spec", path)
             if m:
                 return self.from_node(int(m[1]), "spec", b"")
@@ -3776,6 +3841,16 @@ def handler(cfg, q):
                         return self.redirect(f"{cfg.reports}/{folder(j)}/")
                     return self.send(200, job_page(cfg, q, login, j)) if j else self.send(404, jobs_page(cfg, q, login, "There is no such job."))
                 return self.redirect(cfg.reports + "/") if cfg.site else self.send(200, jobs_page(cfg, q, login))
+            if path == "/queue/site":
+                # the sign-in of a package's own site: this one's, handed over by a ticket good for a minute
+                side, to = SIDES.get(args.get("site", [""])[0]), args.get("to", ["/"])[0]
+                if side is None or not side.host or not SITE_PATH.fullmatch(to):
+                    return self.send(404, "Not found", kind="text/plain")
+                if not login:
+                    return self.send(200, signin(cfg), [("Set-Cookie", f"n={side.key}|{to}; Path=/queue; HttpOnly; Secure; SameSite=Lax; Max-Age=600")])
+                if not q.reads(login, side.key):
+                    return self.send(403, shell(cfg, login, "No access", f"<p>{html.escape(side.name)} is for members of {html.escape(side.repo.split('/')[0])}, and {html.escape(login)} is not one.</p>"))
+                return self.redirect(f"https://{side.host}/_signin?t={site_ticket(cfg, side, 'sign_in', login, to, seconds=60)}")
             if path == "/queue/login":
                 state = secrets.token_urlsafe(16)
                 url = "https://github.com/login/oauth/authorize?" + urllib.parse.urlencode(
@@ -3791,7 +3866,10 @@ def handler(cfg, q):
                     login = None
                 if not login:
                     return self.send(400, signin(cfg, "GitHub did not confirm the sign-in. Please try again."))
-                return self.redirect(cfg.base + "/", [("Set-Cookie", f"s={new_session(cfg, login)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={14 * 86400}")])
+                key, _, to = self.cookie("n").partition("|")       # the site the sign-in was for, if another
+                onward = f"{cfg.base}/site?" + urllib.parse.urlencode({"site": key, "to": to}) if key in SIDES else cfg.base + "/"
+                return self.redirect(onward, [("Set-Cookie", "n=; Path=/queue; HttpOnly; Secure; SameSite=Lax; Max-Age=0"),
+                                              ("Set-Cookie", f"s={new_session(cfg, login)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={14 * 86400}")])
             if path == "/queue/runner/next":
                 if not self.runner():
                     return self.send(401, "", kind="text/plain")
@@ -3892,21 +3970,27 @@ def handler(cfg, q):
                 return self.send(200, f.read().decode("utf-8", "replace"), kind="text/plain; charset=utf-8")
 
         def do_PATCH(self):
+            if self.site_of():
+                return self.send(405, "Method not allowed", kind="text/plain; charset=utf-8")
             body = self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 1 << 20))
             if self.path.startswith("/queue/api/"):
                 return self.api("PATCH", self.path.partition("?")[0], body)
             return self.send(405, "Method not allowed", kind="text/plain; charset=utf-8")
 
         def do_DELETE(self):
+            if self.site_of():
+                return self.send(405, "Method not allowed", kind="text/plain; charset=utf-8")
             if self.path.startswith("/queue/api/"):
                 return self.api("DELETE", self.path.partition("?")[0], b"")
             return self.send(405, "Method not allowed", kind="text/plain; charset=utf-8")
 
         def do_POST(self):
+            if self.site_of():
+                return self.send(405, "Method not allowed", kind="text/plain; charset=utf-8")
             body = self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 1 << 20))
             if self.path.startswith("/queue/api/results"):
                 return self.upload(body)
-            m = re.fullmatch(r"/queue/api/docs/([a-z0-9]+)(?:/(coverage))?", self.path.partition("?")[0])
+            m = re.fullmatch(r"/queue/api/docs/([a-z0-9]+)(?:/(coverage|site))?", self.path.partition("?")[0])
             if m and m[1] in SIDES:
                 return self.docs_upload(SIDES[m[1]], m[2] or "docs", body)
             m = re.fullmatch(r"/queue/api/jobs/(\d+)/(files|claim|retry|spec|stream)", self.path.partition("?")[0])
