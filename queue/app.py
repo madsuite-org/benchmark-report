@@ -2080,7 +2080,11 @@ Make one with <i>Add column</i> on a report's page or through the API below, and
     return shell(cfg, login, "How it works", body)
 
 
-def signin(cfg, message=""):
+def signin(cfg, message="", side=None):
+    if side is not None:         # on the way to a package's own site
+        return shell(cfg, None, "Sign in", '<div class="card mx-auto mt-4" style="max-width:32em"><div class="card-body"><h1 class="h4">Sign in</h1>'
+                     f'<p>{html.escape(side.name)} is for members of {html.escape(side.repo.split("/")[0])} for now.</p>'
+                     f'<a class="btn btn-primary" href="{html.escape(cfg.base)}/login">Sign in with GitHub</a></div></div>', message)
     body = ('<div class="card mx-auto mt-4" style="max-width:32em"><div class="card-body"><h1 class="h4">Sign in</h1>'
             f'<p>Sign in with GitHub to see the benchmark runs and jobs. Any member of {html.escape(cfg.repo.split("/")[0])}, '
             f'and anyone with write access to {html.escape(cfg.repo)}, can. A report is open to anyone given its link.</p>'
@@ -3209,7 +3213,7 @@ def handler(cfg, q):
                 problem = receive_docs(cfg, path, side, part)
             finally:
                 os.remove(path)
-            return reply(400, {"error": problem}) if problem else reply(201, {"url": f"https://{side.host}/" if part == "site" else f"{side_base(cfg, side)}/{part}/"})
+            return reply(400, {"error": problem}) if problem else reply(201, {"url": (f"https://{side.host}/" if side.host else side_base(cfg, side) + "/") + ("" if part == "site" else part + "/")})
 
         def site_of(self):
             """The package whose own site this request is for, or None: the benchmark site."""
@@ -3848,7 +3852,7 @@ def handler(cfg, q):
                 if side is None or not side.host or not SITE_PATH.fullmatch(to):
                     return self.send(404, "Not found", kind="text/plain")
                 if not login:
-                    return self.send(200, signin(cfg), [("Set-Cookie", f"n={side.key}|{to}; Path=/queue; HttpOnly; Secure; SameSite=Lax; Max-Age=600")])
+                    return self.send(200, signin(cfg, side=side), [("Set-Cookie", f"n={side.key}|{to}; Path=/queue; HttpOnly; Secure; SameSite=Lax; Max-Age=600")])
                 if not q.reads(login, side.key):
                     return self.send(403, shell(cfg, login, "No access", f"<p>{html.escape(side.name)} is for members of {html.escape(side.repo.split('/')[0])}, and {html.escape(login)} is not one.</p>"))
                 return self.redirect(f"https://{side.host}/_signin?t={site_ticket(cfg, side, 'sign_in', login, to, seconds=60)}")
@@ -3896,6 +3900,9 @@ def handler(cfg, q):
             those who may use the site, as MadNLP's."""
             if path == f"/{side.key}":
                 return self.redirect(path + "/")
+            m = re.fullmatch(rf"/{side.key}(/(?:{'|'.join(DOCS_PARTS)})(?:/.*)?)", path)
+            if side.host and m and SITE_PATH.fullmatch(m[1]):
+                return self.redirect(f"https://{side.host}{m[1]}")          # where they are now, which asks who reads them
             if not login:
                 return self.send(200, signin(cfg))
             if not member:

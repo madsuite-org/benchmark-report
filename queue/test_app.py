@@ -719,8 +719,8 @@ class TestServer(Base):
         self.assertEqual(self.request("POST", f"/queue/api/jobs/{i}/files?node=a&state=running&host=h", body, {"Authorization": "Bearer " + job["token"], "Content-Length": str(len(body))})[0], 200)
         code, rep = self.call_api("POST", "/queue/api/reports", {"project": "madfuse", "title": "hush", "runs": [{"job": i, "config": "madfuse_condensed", "label": "a"}]}, token="tok-alice")
         self.assertEqual(code, 201, rep)
-        for page in ("/madfuse/", f"/madfuse/{folder}/", f"/madfuse/{folder}/cops.html", f"/madfuse/{folder}/workers.html", f"/madfuse/{folder}/data/G/cops_madfuse_condensed.csv", f"/madfuse/report-{rep['id']}/", "/madfuse/docs/"):
-            self.assertIn(self.get(page, "alice")[0], (200, 404) if "docs" in page else (200,), page)
+        for page in ("/madfuse/", f"/madfuse/{folder}/", f"/madfuse/{folder}/cops.html", f"/madfuse/{folder}/workers.html", f"/madfuse/{folder}/data/G/cops_madfuse_condensed.csv", f"/madfuse/report-{rep['id']}/"):
+            self.assertEqual(self.get(page, "alice")[0], 200, page)
             code, text = self.get(page, "olga"); self.assertEqual(code, 403, page); self.assertIn("for members of madsuite-org", text); self.assertNotIn("hush", text)
         self.assertEqual((self.get(f"/queue/job/{i}", "alice")[0], self.get(f"/queue/job/{i}", "olga")[0]), (303, 404))
         api = lambda method, path, who, data=None: self.call_api(method, "/queue/api/" + path, data, token="tok-" + who)
@@ -743,6 +743,7 @@ class TestServer(Base):
 
     def test_documentation_of_a_package(self):
         """Uploaded by a workflow with a token of its own, read by members alone, replaced as a whole."""
+        side = app.SIDES["madfuse"]; self.addCleanup(setattr, side, "host", side.host); side.host = ""     # as for a package without a site of its own
         self.cfg.uploads = os.path.join(self.dir, "up"); os.makedirs(self.cfg.uploads)
         def send(body, token):
             code, _, out = self.request("POST", "/queue/api/docs/madfuse", body, {"Authorization": "Bearer " + token, "Content-Length": str(len(body))})
@@ -810,7 +811,7 @@ class TestServer(Base):
         code, to, out, _ = ask("/docs/a.css"); self.assertEqual((code, to, out), (303, "https://x/queue/site?site=madfuse&to=%2Fdocs%2Fa.css", ""))
         there = to.removeprefix("https://x")
         s = lambda who: f"s={app.new_session(self.cfg, who)}"
-        code, _, page, headers = ask(there, host="x"); self.assertIn("Sign in with GitHub", page); self.assertIn("n=madfuse|/docs/a.css;", headers["Set-Cookie"])
+        code, _, page, headers = ask(there, host="x"); self.assertIn("Sign in with GitHub", page); self.assertIn("for members of madsuite-org", page); self.assertIn("n=madfuse|/docs/a.css;", headers["Set-Cookie"])
         self.assertEqual([ask(there, s(who), "x")[0] for who in ("eve", "olga")], [403, 403])
         code, to, *_ = ask(there, s("alice"), "x"); self.assertEqual(code, 303); self.assertTrue(to.startswith(f"https://{H}/_signin?t="))
         code, back, _, headers = ask(to.removeprefix(f"https://{H}")); self.assertEqual((code, back), (303, "/docs/a.css"))
@@ -830,6 +831,9 @@ class TestServer(Base):
         # after signing in with GitHub, on to where it was asked for
         code, headers, _ = self.request("GET", "/queue/callback?code=code-alice&state=q", headers={"Cookie": "o=q; n=madfuse|/docs/a.css"})
         self.assertEqual((code, headers["Location"]), (303, "https://x/queue/site?site=madfuse&to=%2Fdocs%2Fa.css"))
+        # the addresses they had on the benchmark site lead here
+        self.assertEqual([ask("/madfuse" + p, host="x")[:2] for p in ("/docs", "/docs/", "/docs/a.css", "/coverage/")], [(303, f"https://{H}{p}") for p in ("/docs", "/docs/", "/docs/a.css", "/coverage/")])
+        self.assertIn("Sign in with GitHub", ask("/madfuse/", host="x")[2]); self.assertEqual(ask("/madfuse/docsx/", s("alice"), "x")[0], 404)
         # each part opens by itself
         self.addCleanup(setattr, side, "open", side.open)
         side.open = ("site",); self.assertEqual((ask("/")[2], ask("/docs/")[0], ask("/coverage/")[0]), ("The intro", 303, 303))
