@@ -8,7 +8,8 @@ which also defines the instances and the result format. This README is for worki
 ## What is where
 
 - `queue/app.py`: the app (Python, standard library only). Sign-in with GitHub (members of the
-  organization, or write access to the repository), the API under `/queue/api/`, jobs and their
+  organization, or write access to the repository; a private package's runs, reports and documentation
+  are for members alone, `Queue.reads`), the API under `/queue/api/`, jobs and their
   nodes (the per-job token, claims, uploads, retries, log streams), reports, share links, and the
   pages it serves around the built reports (the dashboard, the workers page, a report's header). It
   runs no benchmark itself. It also serves a package's documentation at `/<package>/docs/`, to those

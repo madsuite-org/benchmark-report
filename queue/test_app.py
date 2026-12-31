@@ -16,7 +16,7 @@ REPO = "o/r"
 class FakeGitHub:
     def __init__(self):
         self.pulls = {}            # number => (state, head repo, sha, title)
-        self.perms = {"alice": "write", "boss": "admin", "eve": "read"}
+        self.perms = {"alice": "write", "boss": "admin", "eve": "read", "olga": "write"}
         self.statuses = []
         self.users = {"code-alice": "alice", "code-eve": "eve"}
         self.branches = {"feature/x": "b" * 40}
@@ -50,7 +50,8 @@ class FakeGitHub:
         if "/collaborators/" in path:
             return {"permission": self.perms.get(path.split("/")[-2], "none")}
         if "/members/" in path or "/public_members/" in path:
-            if path.rsplit("/", 1)[1] in getattr(self, "members", set()):
+            # of the package's private organization alice is a member, and olga, who may write to MadNLP's repository, is not
+            if path.rsplit("/", 1)[1] in getattr(self, "members", set()) or path == "/orgs/madsuite-org/members/alice":
                 return {}
             raise urllib.error.HTTPError(path, 404, "", {}, None)
         if path.startswith(f"/repos/{REPO}/pulls?"):
@@ -73,7 +74,7 @@ class FakeGitHub:
         return self.users.get(code)
 
     def login_of(self, token):
-        if token not in {"tok-alice": 1, "tok-eve": 1}:
+        if token not in {"tok-alice": 1, "tok-eve": 1, "tok-olga": 1}:
             raise urllib.error.HTTPError("/user", 401, "", {}, None)
         return token[4:]
 
@@ -705,6 +706,40 @@ class TestServer(Base):
         self.gh_tokens = None
         self.cfg.upload_limit = 10
         self.assertEqual(self.post_upload(self.make_tar(good), "try-3")[0], 413)
+
+    def test_a_private_package_is_for_members_alone(self):
+        """Write access to MadNLP's repository opens nothing of it: no page, no file, no list, no action."""
+        self.cfg.uploads = os.path.join(self.dir, "up"); os.makedirs(self.cfg.uploads)
+        new = lambda project, who: self.call_api("POST", "/queue/api/jobs", {"project": project, "external": True, "master": True, "note": "hush" if who == "alice" else "mine"}, token="tok-" + who)
+        code, job = new("madfuse", "alice"); self.assertEqual(code, 201, job)
+        self.assertEqual(new("madfuse", "olga")[0], 400)
+        code, open_ = new("examodels", "olga"); self.assertEqual(code, 201, open_)
+        i, folder = job["id"], app.folder(next(j for j in self.q.data["jobs"] if j["id"] == job["id"]))
+        body = self.make_tar({"G/cops_madfuse_condensed.csv": "case,status,iters\nx,1,2\n", "G/cops_madfuse_condensed.csv.meta.toml": 'device = "cuda"\n'})
+        self.assertEqual(self.request("POST", f"/queue/api/jobs/{i}/files?node=a&state=running&host=h", body, {"Authorization": "Bearer " + job["token"], "Content-Length": str(len(body))})[0], 200)
+        code, rep = self.call_api("POST", "/queue/api/reports", {"project": "madfuse", "title": "hush", "runs": [{"job": i, "config": "madfuse_condensed", "label": "a"}]}, token="tok-alice")
+        self.assertEqual(code, 201, rep)
+        for page in ("/madfuse/", f"/madfuse/{folder}/", f"/madfuse/{folder}/cops.html", f"/madfuse/{folder}/workers.html", f"/madfuse/{folder}/data/G/cops_madfuse_condensed.csv", f"/madfuse/report-{rep['id']}/", "/madfuse/docs/"):
+            self.assertIn(self.get(page, "alice")[0], (200, 404) if "docs" in page else (200,), page)
+            code, text = self.get(page, "olga"); self.assertEqual(code, 403, page); self.assertIn("for members of madsuite-org", text); self.assertNotIn("hush", text)
+        self.assertEqual((self.get(f"/queue/job/{i}", "alice")[0], self.get(f"/queue/job/{i}", "olga")[0]), (303, 404))
+        api = lambda method, path, who, data=None: self.call_api(method, "/queue/api/" + path, data, token="tok-" + who)
+        for path, key in (("jobs", "jobs"), ("jobs?project=madfuse", "jobs"), ("reports", "reports"), ("packages", "packages")):
+            mine, theirs = json.dumps(api("GET", path, "alice")[1]), json.dumps(api("GET", path, "olga")[1])
+            self.assertIn("madfuse", mine, path); self.assertNotIn("madfuse", theirs, path); self.assertNotIn("hush", theirs, path)
+        self.assertIn("examodels", json.dumps(api("GET", "jobs", "olga")[1]))
+        for method, path, data in (("GET", f"jobs/{i}", None), ("GET", f"reports/{rep['id']}", None), ("PATCH", f"reports/{rep['id']}", {"title": "x"}), ("DELETE", f"reports/{rep['id']}", None),
+                                   ("POST", f"jobs/{i}/label", {"label": "x"}), ("POST", f"jobs/{i}/note", {"note": "x"}), ("POST", f"jobs/{i}/token", {}), ("POST", f"jobs/{i}/cancel", {}), ("POST", "docs/madfuse/token", {})):
+            code, out = api(method, path, "olga", data); self.assertEqual(code, 404, path); self.assertNotIn("hush", json.dumps(out))
+        self.assertEqual(api("GET", f"jobs/{i}", "alice")[0], 200)
+        # GitHub not answering lets nobody in
+        self.q.perms.clear(); was = self.gh.api
+        def down(method, path, body=None):
+            if "/orgs/madsuite-org/" in path:
+                raise urllib.error.HTTPError(path, 502, "", {}, None)
+            return was(method, path, body)
+        self.gh.api = down; self.addCleanup(setattr, self.gh, "api", was)
+        self.assertEqual(self.get("/madfuse/", "alice")[0], 403)
 
     def test_documentation_of_a_package(self):
         """Uploaded by a workflow with a token of its own, read by members alone, replaced as a whole."""

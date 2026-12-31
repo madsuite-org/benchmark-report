@@ -563,6 +563,27 @@ class Queue:
         self.perms[login.lower()] = (p, time.time() + 300)
         return p
 
+    def reads(self, login, project):
+        """Whether `login`, who may use the app, may see this package at all: a private repository's runs,
+        reports and documentation are for members of its organization, and write access to MadNLP's is
+        not enough. Whoever GitHub does not confirm is no member. Asked at most every five minutes."""
+        side = SIDES.get(project)
+        if side is None or not side.private:
+            return True
+        org = side.repo.split("/")[0]
+        cached = self.perms.get((org, login.lower()))
+        if cached and cached[1] > time.time():
+            return cached[0]
+        try:
+            self.gh.api("GET", f"/orgs/{org}/members/{login}")
+            yes = True
+        except (urllib.error.HTTPError, urllib.error.URLError) as err:
+            yes = False
+            if getattr(err, "code", 0) != 404:
+                print(f"membership of {login} not read: {getattr(err, 'code', err)}", flush=True)
+        self.perms[(org, login.lower())] = (yes, time.time() + 300)
+        return yes
+
     def pull(self, pr, forks=False, repo=None):
         """The head of open pull request `pr` from a branch of the repository, else a reason not to run it."""
         repo = repo or self.cfg.repo
@@ -3243,15 +3264,16 @@ def handler(cfg, q):
             except ValueError:
                 return reply(400, {"error": "The body is not JSON."})
             parts = path[len("/queue/api/"):].strip("/").split("/")
-            find = lambda i: next((j for j in q.data["jobs"] if i.isdigit() and j["id"] == int(i)), None)
+            reads = lambda x: q.reads(login, x.get("project"))       # a job or a report of a private package is as if it were not there
+            find = lambda i: next((j for j in q.data["jobs"] if i.isdigit() and j["id"] == int(i) and reads(j)), None)
             if parts == ["packages"] and method == "GET":
                 # what is benchmarked here, for madbench and anyone else: one source for every client
                 madnlp = {"key": "madnlp", "name": "MadNLP", "repo": cfg.repo, "harness": "https://github.com/madsuite-org/MadNLPBenchmark.jl",
                           "default_branch": "master", "sets": "acopf,cops,mittelmann,cutest", "configs": sorted(known_configs(cfg)), "url": cfg.reports + "/"}
                 return reply(200, {"packages": [madnlp] + [{"key": x.key, "name": x.name, "repo": x.repo, "harness": x.harness, "default_branch": x.default,
                                                              "sets": x.sets, "configs": sorted(x.configs), "devices": list(x.devices), "private": x.private,
-                                                             "url": side_base(cfg, x) + "/"} for x in SIDES.values()]})
-            if len(parts) == 3 and parts[0] == "docs" and parts[1] in SIDES and parts[2] == "token" and method == "POST":
+                                                             "url": side_base(cfg, x) + "/"} for x in SIDES.values() if q.reads(login, x.key)]})
+            if len(parts) == 3 and parts[0] == "docs" and parts[1] in SIDES and q.reads(login, parts[1]) and parts[2] == "token" and method == "POST":
                 # shown once; a new one ends the one before
                 fresh = secrets.token_urlsafe(32)
                 with q.changed:
@@ -3264,7 +3286,7 @@ def handler(cfg, q):
                 want = (urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("project") or [""])[0]
                 if want:
                     jobs = [j for j in jobs if (j.get("project") or "madnlp") == want]
-                return reply(200, {"jobs": [public(cfg, j) for j in jobs]})
+                return reply(200, {"jobs": [public(cfg, j) for j in jobs if reads(j)]})
             if parts == ["jobs"] and method == "POST":
                 unknown = sorted(set(data) - {"pr", "master", "branch", "commit", "keep", "node", "external", "sets", "subset", "instances", "note", "label", "local", "project", *DEFAULTS})
                 if unknown:
@@ -3274,7 +3296,7 @@ def handler(cfg, q):
                 settings = {k: str(data.get(k) or DEFAULTS[k]) for k in DEFAULTS}
                 project = str(data.get("project") or "madnlp")
                 side = SIDES.get(project)
-                if project != "madnlp" and side is None:
+                if project != "madnlp" and (side is None or not q.reads(login, project)):
                     return reply(400, {"error": "project is one of madnlp, " + ", ".join(SIDES) + "."})
                 if side is not None:
                     # a package the app renders itself: its configurations, solver options if it takes them; its sets are its own
@@ -3481,10 +3503,11 @@ def handler(cfg, q):
                 with q.changed:
                     store = load_reports(cfg)
                     r = store["reports"].get(parts[1]) if len(parts) == 2 else None
+                    r = r if r is None or reads(r) else None
                     if parts == ["reports"] and method == "GET":
                         want = (urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("project") or [""])[0]
                         return reply(200, {"reports": [public_report(cfg, x) for x in sorted(store["reports"].values(), key=lambda x: -x["id"])
-                                                       if not want or x.get("project", "madnlp") == want]})
+                                                       if reads(x) and (not want or x.get("project", "madnlp") == want)]})
                     if parts == ["reports"] and method == "POST" or (len(parts) == 2 and method == "PATCH"):
                         if len(parts) == 2 and r is None:
                             return reply(404, {"error": "There is no such report."})
@@ -3496,7 +3519,7 @@ def handler(cfg, q):
                             return reply(400, {"error": "Give a title, up to 120 characters."})
                         # a report is of one package's runs: MadNLP's (built by the builder) or ExaModels' (exa.py)
                         project = (r or {}).get("project") or str(data.get("project") or "madnlp")
-                        if project != "madnlp" and project not in SIDES:
+                        if project != "madnlp" and (project not in SIDES or not q.reads(login, project)):
                             return reply(400, {"error": "project is one of madnlp, " + ", ".join(SIDES) + "."})
                         side = SIDES.get(project)
                         if "runs" not in data and r is not None:
@@ -3548,7 +3571,7 @@ def handler(cfg, q):
                 return reply(200, {"pulls": q.open_pulls()})
             if len(parts) == 3 and parts[0] == "pulls" and parts[2] == "update" and method == "POST" and parts[1].isdigit():
                 problem = q.update(int(parts[1]), login, bool(data.get("keep", True)))
-                return reply(400, {"error": problem}) if problem else reply(200, {"jobs": [public(cfg, j) for j in q.jobs("waiting", "running") if j.get("pr") == int(parts[1])]})
+                return reply(400, {"error": problem}) if problem else reply(200, {"jobs": [public(cfg, j) for j in q.jobs("waiting", "running") if j.get("pr") == int(parts[1]) and reads(j)]})
             return reply(404, {"error": "No such endpoint."})
 
         def report_page(self, path, login):
@@ -3682,6 +3705,8 @@ def handler(cfg, q):
                 if path.startswith("/queue/job/"):
                     job_id = path[len("/queue/job/"):]
                     j = next((j for j in q.data["jobs"] if job_id.isdigit() and j["id"] == int(job_id)), None)
+                    if j and not q.reads(login, j.get("project")):
+                        j = None
                     if j and is_side(j) and j.get("sha"):
                         return self.redirect(f"{reports_of(cfg, j)}/{folder(j)}/")
                     if j and j.get("sha") and site_file(cfg, f"{urllib.parse.urlsplit(cfg.reports).path}/{folder(j)}/"):
@@ -3733,6 +3758,8 @@ def handler(cfg, q):
                 return self.send(200, signin(cfg))
             if not member:
                 return self.send(403, shell(cfg, login, "No access", f"<p>{html.escape(login)} is not a member of {html.escape(cfg.repo.split('/')[0])}.</p>"))
+            if not q.reads(login, side.key):
+                return self.send(403, shell(cfg, login, "No access", f"<p>{html.escape(side.name)} is for members of {html.escape(side.repo.split('/')[0])}, and {html.escape(login)} is not one.</p>"))
             parts = path[len(f"/{side.key}/"):].split("/")
             if parts[0] == "docs":
                 return self.docs_page(side, path, login) if len(parts) > 1 else self.redirect(path + "/")
@@ -3890,6 +3917,8 @@ def handler(cfg, q):
                 return self.send(400, new_page(cfg, q, login, problem)) if problem else self.redirect(cfg.base + "/")
             if self.path == "/queue/report-columns":
                 rid = get("report")
+                if not q.reads(login, (load_reports(cfg)["reports"].get(rid) or {}).get("project")):
+                    rid = ""
                 add, remove = get("add"), get("remove")
                 column = lambda v: v if re.fullmatch(r"\d{1,9}(:[A-Za-z0-9_.+-]{1,100})?", v) else None
                 problem = change_report(cfg, q, rid, add=column(add), label=get("name").strip(), remove=column(remove)) if rid.isdigit() else "No such report."
@@ -3909,7 +3938,7 @@ def handler(cfg, q):
                 return self.redirect(cfg.base + "/")
             if self.path == "/queue/cancel":
                 job_id = get("id")
-                if not job_id.isdigit() or not q.cancel(int(job_id), login):
+                if not job_id.isdigit() or any(j["id"] == int(job_id) and not q.reads(login, j.get("project")) for j in q.data["jobs"]) or not q.cancel(int(job_id), login):
                     return self.send(403, jobs_page(cfg, q, login, "That job cannot be cancelled by you."))
                 return self.redirect(cfg.base + "/")
             return self.send(404, "Not found", kind="text/plain")
