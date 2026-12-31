@@ -1400,11 +1400,11 @@ class TestServer(Base):
         page = self.get(f"/madfuse/report-{made['id']}/", "alice")[1]
         for name in ("main", "main (tuned)", "again", "again (tuned)", "MadNLP", "MadNLP (condensed)"):   # each reference once
             self.assertEqual(page.count(f">{name}</th>"), 1, name)
-        # MadNLP's default is not what these configurations are compared with (Sungho): a table of its own
+        # all of a page's columns are one table, as MadNLP's (Sungho)
         for path in ("", "cops.html"):
             tables = self.get(f"/madfuse/{app.folder(j)}/{path}", "alice")[1].split("<table")[1:]
             self.assertEqual([[n for n in ("MadFuse", "MadFuse (tuned)", "MadNLP", "MadNLP (condensed)") if f">{n}</th>" in t] for t in tables],
-                             [["MadFuse", "MadFuse (tuned)", "MadNLP (condensed)"], ["MadNLP"]], path)
+                             [["MadFuse", "MadFuse (tuned)", "MadNLP", "MadNLP (condensed)"]], path)
         # a column is one configuration of a run, chosen when the report is made or on its page
         report = lambda runs: self.call_api("POST", "/queue/api/reports", {"title": "t", "project": "madfuse", "runs": runs}, token="tok-alice")
         self.assertEqual(report([{"job": job["id"], "config": "nope"}])[0], 400)
@@ -1440,7 +1440,7 @@ class TestServer(Base):
         page = self.get(f"/madfuse/report-{both['id']}/", "alice")[1]
         for name in ("all", "all (tuned)", "MadNLP", "MadNLP (condensed)"):
             self.assertEqual(page.count(f">{name}</th>"), 1, name)
-        self.assertEqual([re.findall(r'<tr><td><a href="([a-z]+)\.html">', t) for t in page.split("<table")[1:]], [["cops", "cutest"]] * 2)
+        self.assertEqual([re.findall(r'<tr><td><a href="([a-z]+)\.html">', t) for t in page.split("<table")[1:]], [["cops", "cutest"]])
         self.assertEqual(page.count("Take this column away"), 4)
         self.assertIn("HS6", self.get(f"/madfuse/report-{both['id']}/cutest.html", "alice")[1])
         one_, one = one, both
@@ -1458,19 +1458,39 @@ class TestServer(Base):
         heads_of = lambda page: [[h for h in re.findall(r">([^<>]+)</th>", t) if h.startswith(("Mad", "x", "ref"))] for t in page.split("<table")[1:]]
         folder_ = app.folder(next(x for x in self.q.data["jobs"] if x["id"] == new["id"]))
         self.assertEqual(heads_of(self.get(f"/madfuse/{folder_}/", "alice")[1]),
-                         [["MadFuse (condensed)", "MadNLP (condensed)"], ["MadFuse (shifted)", "MadFuse (shifted b)", "MadNLP (shifted)"]])
+                         [["MadFuse (condensed)", "MadFuse (shifted)", "MadFuse (shifted b)", "MadNLP (condensed)", "MadNLP (shifted)"]])
         # another version of the solver is in the tables of its KKT systems
         code, other = post({"config": "madfuseb_condensed,madfuseb_shifted", "sets": "mittelmann"}); self.assertEqual(code, 201, other)
         body = self.make_tar({k.replace("madfuse_", "madfuseb_"): t for k, t in files.items() if "madfuse_" in k and "shifted_b" not in k})
         self.assertEqual(self.request("POST", f"/queue/api/jobs/{other['id']}/files?node=n&state=running&host=n2", body,
                                       {"Authorization": "Bearer " + other["token"], "Content-Length": str(len(body))})[0], 200)
         folder_ = app.folder(next(x for x in self.q.data["jobs"] if x["id"] == other["id"]))
-        self.assertEqual(heads_of(self.get(f"/madfuse/{folder_}/", "alice")[1]), [["MadFuse (b condensed)"], ["MadFuse (b shifted)"]])
+        self.assertEqual(heads_of(self.get(f"/madfuse/{folder_}/", "alice")[1]), [["MadFuse (b condensed)", "MadFuse (b shifted)"]])
         code, mixed = report([{"job": other["id"], "config": f"madfuseb_{c}", "label": f"x ({c})"} for c in ("condensed", "shifted")] +
                              [{"job": new["id"], "config": f"madnlp_{c}", "label": f"ref ({c})"} for c in ("condensed", "shifted")])
         self.assertEqual(code, 201, mixed)
         self.assertEqual([re.findall(r">((?:x|ref) \([^<]+)</th>", t) for t in self.get(f"/madfuse/report-{mixed['id']}/", "alice")[1].split("<table")[1:]],
-                         [["x (condensed)", "ref (condensed)"], ["x (shifted)", "ref (shifted)"]])
+                         [["x (condensed)", "x (shifted)", "ref (condensed)", "ref (shifted)"]])
+        # each ratio is to the first column of the same KKT system, never across them (Sungho)
+        cols_ = app.solverpages.Columns([(c, "", c) for c in ("madfuseb_condensed", "madfuseb_shifted", "madnlp_condensed", "madnlp_shifted", "other")], (), app.SIDES["madfuse"].apart)
+        self.assertEqual([cols_.group(i) for i in range(5)], [0, 1, 0, 1, -1])
+        slow = lambda t: {"P": {"status": "1", "t_total": str(t)}}
+        cols_.sets, cols_.res = ["cops"], {"": {"G": {("cops", c): slow(t) for (_, _, c), t in zip(cols_.cols, (1, 10, 2, 30, 5))}}}
+        self.assertEqual(re.findall(r"<td>([0-9.]+)</td>(?=<td class=.g|</tr>)", app.solverpages.summary_table(cols_, "G")), ["1.00", "1.00", "2.00", "3.00", "1.00"])
+        # a report made on the dashboard from the runs ticked there: any number of them
+        self.assertIn(f'name="run" style="width:auto;margin:0" value="{new["id"]}:madfuse_shifted"', self.get("/madfuse/", "alice")[1])
+        def ticked(user, title, *runs):
+            body = urllib.parse.urlencode([("csrf", app.sign(self.cfg, "csrf|" + user)), ("project", "madfuse"), ("title", title), *(("run", r) for r in runs)]).encode()
+            code, headers, _ = self.request("POST", "/queue/new-report", body, {"Cookie": f"s={app.new_session(self.cfg, user)}",
+                                            "Content-Type": "application/x-www-form-urlencoded", "Content-Length": str(len(body))})
+            return code, dict(headers).get("Location", "")
+        every = [f"{new['id']}:{c}" for c in names] + [f"{other['id']}:madfuseb_condensed"]
+        code, where = ticked("alice", "several", *every)
+        self.assertEqual(code, 303, where)
+        self.assertEqual(len(heads_of(self.get(where.removeprefix("https://x"), "alice")[1])), 1)
+        made_ = app.load_reports(self.cfg)["reports"][where.rstrip("/").rsplit("-", 1)[1]]
+        self.assertEqual([c["config"] for c in made_["runs"]], names[:3] + ["madfuseb_condensed"] + names[3:])       # MadNLP's last
+        self.assertEqual([ticked("alice", "several")[0], ticked("alice", "", *every)[0], ticked("alice", "x", "9999999:nope")[0], ticked("alice", "x", "nope")[0], ticked("olga", "x", *every)[0]], [400] * 5)
         code, mixed = report([{"job": new["id"], "config": "madfuse_condensed", "label": "x"}, {"job": job["id"], "config": "default", "label": "x"},
                               {"job": job["id"], "config": "condensed", "label": "ref"}, {"job": new["id"], "config": "madnlp_condensed", "label": "ref"}])
         self.assertEqual(code, 201, mixed)
@@ -1493,7 +1513,7 @@ class TestServer(Base):
         self.assertIn("acopf_api_1", self.get(f"/madfuse/{app.folder(j_)}/acopf_api.html", "alice")[1])
         code, mixed = report([{"job": own["id"], "label": "opts"}, {"job": new["id"], "config": "madnlp_shifted", "label": "ref"}, {"job": new["id"], "config": "madnlp_condensed", "label": "cond"}])
         self.assertEqual(code, 201, mixed)
-        self.assertEqual([re.findall(r">(opts|ref|cond)[^<]*</th>", t) for t in self.get(f"/madfuse/report-{mixed['id']}/", "alice")[1].split("<table")[1:]], [["opts", "ref"], ["cond"]])
+        self.assertEqual([re.findall(r">(opts|ref|cond)[^<]*</th>", t) for t in self.get(f"/madfuse/report-{mixed['id']}/", "alice")[1].split("<table")[1:]], [["opts", "ref", "cond"]])
         # a run on another card, in a report: under that card's own heading
         code, amd = post({"config": "madfuse_condensed", "sets": "mittelmann", "devices": "amdgpu"}); self.assertEqual(code, 201, amd)
         j_ = next(x for x in self.q.data["jobs"] if x["id"] == amd["id"]); self.assertEqual(j_["devices"], "amdgpu")

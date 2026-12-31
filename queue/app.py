@@ -2351,6 +2351,68 @@ def change_report(cfg, q, rid, add=None, label="", remove=None):
     return None
 
 
+def column_choices(side, jobs):
+    """What can be a column of a report, newest first: [(`N` or `N:config`, its description)]."""
+    out = []
+    for j in sorted((j for j in jobs if (j.get("sha") or j.get("folder")) and j["state"] != "waiting"), key=lambda j: -j["id"])[:300]:
+        what, configs = f'Job {j["id"]}: {(j.get("label") or j.get("title") or "")[:60]}', (j.get("config") or "default").split(",")
+        out += [(str(j["id"]), what)] if side is None or len(configs) == 1 else [(f'{j["id"]}:{c}', f"{what}, {CONFIG_LABELS.get(c, c)}") for c in configs]
+    return out
+
+
+def new_report_form(cfg, q, login, side):
+    """On a package's dashboard, for those who may: a report of any runs and configurations that are ticked."""
+    e = html.escape
+    boxes = "".join(f'<label class="d-block"><input type="checkbox" name="run" style="width:auto;margin:0" value="{e(k)}"> {e(what)}</label>' for k, what in column_choices(side, side_jobs(cfg, q, side).values()))
+    return (f'<details class="newreport mb-3"><summary class="btn btn-sm btn-outline-primary">New report</summary>'
+            f'<form method="post" action="{e(cfg.base)}/new-report" class="mt-2"><input type="hidden" name="csrf" value="{sign(cfg, "csrf|" + login)}"><input type="hidden" name="project" value="{e(side.key)}">'
+            '<p class="m">Tick the runs to see side by side: each is a column of one table. Runs of one configuration over different sets, as MadNLP\'s, share a column.</p>'
+            '<input name="title" required maxlength="120" class="form-control form-control-sm mb-2" placeholder="title" aria-label="Title">'
+            '<input type="search" class="form-control form-control-sm mb-2" placeholder="Search runs" aria-label="Search the runs to choose" '
+            'oninput="for(const l of this.form.querySelectorAll(\'.choices label\'))l.classList.toggle(\'d-none\',!l.textContent.toLowerCase().includes(this.value.toLowerCase())&amp;&amp;!l.firstChild.checked)">'
+            f'<div class="choices border rounded p-2 mb-2" style="max-height:20em;overflow:auto">{boxes}</div>'
+            '<button class="btn btn-sm btn-primary">Make the report</button></form></details>') if boxes else ""
+
+
+def ticked_columns(cfg, q, side, ticked):
+    """The columns of a report of the runs ticked in `new_report_form`, each named by its run and
+    configuration, a reference solver after the package's own; with the job's number where a name is taken."""
+    jobs, out = side_jobs(cfg, q, side), []
+    sets_of = lambda j: set((j.get("sets") or side.sets).split(","))
+    for v in ticked:
+        n, _, config = v.partition(":")
+        j = jobs.get(int(n))
+        if j is None:
+            out.append({"job": int(n)})
+            continue
+        config = config or (j.get("config") or "default").split(",")[0]
+        suffix = "" if config in CONFIG_LABELS or side.pages is exa else config_suffix(side, config)
+        base = CONFIG_LABELS.get(config) or re.sub(r"[^A-Za-z0-9 #()._+-]", " ", j.get("label") or f"job {n}")
+        name_ = " ".join(base[:40 - len(suffix)].split()) + suffix
+        same = [c for c in out if c.get("label") == name_]
+        if any(c["config"] != config or side.pages is exa or sets_of(jobs[c["job"]]) & sets_of(j) for c in same):
+            name_ = " ".join(base[:40 - len(suffix) - len(n) - 1].split()) + f" {n}{suffix}"
+        out.append({"job": int(n), "config": config, "label": name_})
+    return sorted(out, key=lambda c: c.get("config") in CONFIG_LABELS)
+
+
+def add_report(cfg, q, side, title, given, login):
+    """A new report of a package the app renders itself: (its number, None) or (None, why not)."""
+    title = " ".join(title.split())
+    if not 1 <= len(title) <= 120:
+        return None, "Give a title, up to 120 characters."
+    with q.changed:
+        runs, problem = side_report_runs(cfg, q, side, given)
+        if problem:
+            return None, problem if given else "Tick at least one run."
+        store = load_reports(cfg)
+        rid = store["next"]
+        store["next"] += 1
+        store["reports"][str(rid)] = {"id": rid, "by": login, "created": int(time.time()), "title": title, "runs": runs, "project": side.key}
+        save_reports(cfg, store)
+    return rid, None
+
+
 def report_columns(cfg, q, login, name):
     """On a report, for members: its columns, each with a button to take it away, and a form to add
     a run as one more (of a package whose runs have several configurations, one of them)."""
@@ -2365,11 +2427,7 @@ def report_columns(cfg, q, login, name):
                      f'<button class="btn btn-sm btn-outline-secondary" title="Take this column away">{e(c["label"])} ×</button></form>' for c in {c["label"]: c for c in columns}.values())
     have = {column_key(c) for c in columns}
     jobs = [j for j in q.data["jobs"] if not is_side(j)] if side is None else side_jobs(cfg, q, side).values()
-    choices = []
-    for j in sorted((j for j in jobs if (j.get("sha") or j.get("folder")) and j["state"] != "waiting"), key=lambda j: -j["id"])[:300]:
-        what, configs = f'Job {j["id"]}: {(j.get("label") or j.get("title") or "")[:60]}', (j.get("config") or "default").split(",")
-        choices += [(str(j["id"]), what)] if side is None or len(configs) == 1 else [(f'{j["id"]}:{c}', f"{what}, {CONFIG_LABELS.get(c, c)}") for c in configs]
-    options = "".join(f'<option value="{e(k)}">{e(what)}</option>' for k, what in choices if k not in have)
+    options = "".join(f'<option value="{e(k)}">{e(what)}</option>' for k, what in column_choices(side, jobs) if k not in have)
     add = (f'<details class="d-inline-block addcol"><summary class="btn btn-sm btn-outline-primary">Add column</summary>'
            f'<form method="post" action="{e(cfg.base)}/report-columns" class="d-inline-flex gap-1 mt-1">{hidden}'
            f'<select name="add" class="form-select form-select-sm" style="width:auto;max-width:22em">{options}</select>'
@@ -2837,6 +2895,8 @@ def side_dashboard(cfg, q, login, side):
     body += '<h2>Reports</h2>' + ('<div class="wide"><table id="reports" class="table table-sm"><thead><tr><th>report</th><th class="l">columns</th>'
                                   '<th class="l">by</th><th class="l">state</th><th>made</th></tr></thead><tbody>' + "".join(map(report_row, reports)) + "</tbody></table></div>"
                                   if reports else '<p class="m">No reports yet.</p>')
+    if login and q.permission(login) in WRITE:
+        body += new_report_form(cfg, q, login, side)
     current = sorted((j for j in jobs.values() if j["state"] in ("running", "waiting")), key=lambda j: -j["id"])
     past = sorted((j for j in jobs.values() if j["state"] not in ("running", "waiting")), key=lambda j: -j["id"])
     body += '<h2>Current jobs</h2>' + (JOB_HEAD.format(id="") + "".join(job_row(cfg, j) for j in current) + "</tbody></table></div>"
@@ -3918,6 +3978,14 @@ def handler(cfg, q):
                 if not problem:
                     q.place([j for j in q.jobs("waiting") if j.get("pr") == int(what)][-1], node)
                 return self.send(400, new_page(cfg, q, login, problem)) if problem else self.redirect(cfg.base + "/")
+            if self.path == "/queue/new-report":
+                side, ticked = SIDES.get(get("project")), form.get("run", [])
+                if side is None or not q.reads(login, side.key) or not all(re.fullmatch(r"\d{1,9}(:[A-Za-z0-9_.+-]{1,100})?", v) for v in ticked):
+                    return self.send(400, shell(cfg, login, "Report", "<p>No such run.</p>"))
+                rid, problem = add_report(cfg, q, side, get("title"), ticked_columns(cfg, q, side, ticked), login)
+                if problem:
+                    return self.send(400, shell(cfg, login, "Report", f"<p>{html.escape(problem)}</p>"))
+                return self.redirect(f"{side_base(cfg, side)}/report-{rid}/")
             if self.path == "/queue/report-columns":
                 rid = get("report")
                 if not q.reads(login, (load_reports(cfg)["reports"].get(rid) or {}).get("project")):

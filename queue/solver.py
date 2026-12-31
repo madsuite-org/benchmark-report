@@ -142,7 +142,8 @@ class Columns:
     """The columns of a page: `(label, root, config)` each, a run's configuration, or that of several runs
     with a root for each, whose sets are then rows of one table (Sungho); the first is what the
     others' ratios are to. `apart`: groups of configurations that are not to be compared with each other
-    (Sungho): the columns of each are in tables of their own, over instances and ratios of their own.
+    (Sungho): all are columns of one table, as on MadNLP's pages (Sungho), and each one's ratio is to the first
+    column of its own group.
     `renamed`: former names of configurations, `{old: new}`; everything here has the new ones."""
 
     def __init__(self, cols, sets_order=(), apart=(), renamed={}):
@@ -155,15 +156,9 @@ class Columns:
         found = {s for r in self.res.values() for files in r.values() for (s, _) in files}
         self.sets = sorted(found, key=lambda s: (sets_order.index(s) if s in sets_order else 99, s))
 
-    def parts(self):
-        """The columns that are compared with each other, a `Columns` for each group there is."""
-        group = lambda config: next((i for i, g in enumerate(self.apart) if any(variant_of(config, c) for c in g)), -1)
-        out = []
-        for g in dict.fromkeys(group(c) for _, _, c in self.cols):
-            part = object.__new__(Columns)
-            part.__dict__.update(self.__dict__, cols=[x for x in self.cols if group(x[2]) == g])
-            out.append(part)
-        return out
+    def group(self, i):
+        """Which of `apart` column `i` is in, or -1."""
+        return next((g for g, configs in enumerate(self.apart) if any(variant_of(self.cols[i][2], c) for c in configs)), -1)
 
     def rows(self, machine, set_):
         return [self.res[root].get(machine, {}).get((set_, config)) for _, root, config in self.cols]
@@ -190,15 +185,15 @@ def summary_table(cols, machine):
         common = cols.common(machine, set_)
         total = len(set().union(*(set(p) for p in per if p is not None)))
         out.append(f'<tr><td><a href="{e(set_)}.html">{e(set_)}</a></td><td>{len(common)}/{total}</td>')
-        first = None
+        first = {}
         for i in here:
             rows = per[i]
             if rows is None:
                 out.append('<td class="g"></td><td></td><td></td>')
                 continue
             g = sgm([score(rows[k]) for k in common])
-            first = g if first is None else first
-            ratio = g / first if first and math.isfinite(g) else math.nan
+            first_ = first.setdefault(cols.group(i), g)
+            ratio = g / first_ if first_ and math.isfinite(g) else math.nan
             out.append(f'<td class="g">{sum(solved(rows[k]) for k in common)}</td><td>{g:.2f}</td><td>{ratio:.2f}</td>' if common else
                        '<td class="g">0</td><td>–</td><td>–</td>')
         out.append("</tr>")
@@ -209,7 +204,7 @@ def summary_table(cols, machine):
 def summary_page(cols):
     if not cols.machines:
         return '<p class="m">No results yet: the nodes are setting up, or none has started.</p>'
-    out, parts = [], cols.parts()
+    out = []
     for machine in cols.machines:
         if all(all(p is None for p in cols.rows(machine, s)) for s in cols.sets):
             continue
@@ -217,10 +212,10 @@ def summary_page(cols):
         lines = sorted({machine_line(r, machine) for _, root, _ in cols.cols for r in roots_of(root)} - {""})
         if lines:
             out.append('<p class="m">' + "<br>".join(e(x) for x in lines) + "</p>")
-        out.extend(summary_table(part, machine) for part in parts)
+        out.append(summary_table(cols, machine))
     out.append(f'<p class="m">Over the instances every column has a result for: solved, and the shifted geometric mean of the solve '
-               f'time (shift {SHIFT:g} s), a failure counting as the {WALL:g} s limit; × is the mean over the first column\'s.'
-               + (" Solvers in different tables are not compared with each other." if len(parts) > 1 else "") + "</p>")
+               f'time (shift {SHIFT:g} s), a failure counting as the {WALL:g} s limit; × is the mean over the first column\'s'
+               + (" of the same KKT system: condensed columns are compared with condensed ones, shifted with shifted." if len({cols.group(i) for i in range(len(cols.cols))}) > 1 else ".") + "</p>")
     return "".join(out)
 
 
@@ -255,9 +250,9 @@ def set_table(cols, machine, set_):
 def set_page(cols, set_):
     out = []
     for machine in cols.machines:
-        tables = "".join(set_table(part, machine, set_) for part in cols.parts())
-        if tables:
-            out.append(f'<h2>{e(machine.replace("_", " "))}</h2>' + tables)
+        table = set_table(cols, machine, set_)
+        if table:
+            out.append(f'<h2>{e(machine.replace("_", " "))}</h2>' + table)
     if not out:
         return '<p class="m">No results for this set yet.</p>'
     return ('<p class="m">nv, nc: variables, constraints. st: ok solved, a solved to the acceptable level, t time limit, i iteration limit, '
