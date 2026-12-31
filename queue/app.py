@@ -138,6 +138,7 @@ def _code_commit():
 CODE_COMMIT = _code_commit()
 
 DEFAULTS = {"config": "default", "options": "", "harness": "", "devices": "cpu,cuda"}
+DEVICES = ("cpu", "cuda", "amdgpu")        # what a node runs on; MadNLP's jobs, the first two
 
 
 def settings_of(job):
@@ -3034,7 +3035,7 @@ def handler(cfg, q):
                 except ValueError:
                     return reply(400, {"error": "The body is not JSON."})
                 node, device = str(data.get("node", "")), str(data.get("device", ""))
-                if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", node) or device not in ("cpu", "cuda"):
+                if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", node) or device not in DEVICES:
                     return reply(400, {"error": "Give node and device."})
                 if j["state"] != "running":
                     return reply(200, {"cancel": True})
@@ -3048,7 +3049,7 @@ def handler(cfg, q):
                     return reply(400, {"error": "The body is not JSON."})
                 node, device, set_name, case = (str(data.get(k, "")) for k in ("node", "device", "set", "case"))
                 configs = [str(c) for c in data.get("configs", []) if isinstance(c, str)]
-                if not (re.fullmatch(r"[A-Za-z0-9_-]{1,40}", node) and device in ("cpu", "cuda") and re.fullmatch(r"[a-z]+", set_name)
+                if not (re.fullmatch(r"[A-Za-z0-9_-]{1,40}", node) and device in DEVICES and re.fullmatch(r"[a-z]+", set_name)
                         and re.fullmatch(r"[A-Za-z0-9_.+-]{1,100}", case) and all(re.fullmatch(r"[A-Za-z0-9_.+-]{1,100}", c) for c in configs)):
                     return reply(400, {"error": "Give node, device, set, case and configs."})
                 if j["state"] != "running" or j["nodes"].get(node, {}).get("state") == "quarantined":

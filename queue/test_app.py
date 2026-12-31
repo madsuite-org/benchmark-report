@@ -1389,6 +1389,12 @@ class TestServer(Base):
                               "R/mittelmann_madfuse_condensed.csv.meta.toml": 'device = "amdgpu"\nhost = "n3"\ngpu_name = "Card"\nrocm_runtime = "6.0"\n'})
         self.assertEqual(self.request("POST", f"/queue/api/jobs/{amd['id']}/files?node=n&state=running&host=n3", body,
                                       {"Authorization": "Bearer " + amd["token"], "Content-Length": str(len(body))})[0], 200)
+        # its nodes are handed instances as any others
+        for what, more in (("claim", {"set": "mittelmann", "case": "qap15", "configs": ["madfuse_condensed"]}), ("retry", {})):
+            raw = json.dumps({"node": "n", "device": "amdgpu"} | more).encode()
+            code, _, data = self.request("POST", f"/queue/api/jobs/{amd['id']}/{what}", raw, {"Authorization": "Bearer " + amd["token"], "Content-Length": str(len(raw))})
+            self.assertEqual(code, 200, data)
+            self.assertEqual(json.loads(data).get("todo", ["madfuse_condensed"]), ["madfuse_condensed"])
         code, mixed = report([{"job": new["id"], "config": "madfuse_condensed", "label": "x"}, {"job": amd["id"], "config": "madfuse_condensed", "label": "y"}]); self.assertEqual(code, 201, mixed)
         page = self.get(f"/madfuse/report-{mixed['id']}/", "alice")[1]
         self.assertIn("Card, ROCm 6.0", page); self.assertNotIn("CUDA", page.split("<h2>R</h2>")[1])
