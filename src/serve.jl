@@ -94,7 +94,7 @@ function build_report(live, site, name)
         joinpath(site, name), joinpath(first_root, spec.runs[1]);
         base, reference = nothing, wall = 7200.0,
         title = "Report $(name[8:end]): $(spec.title)", own_label = own,
-        finished = all(!=("running"), states), assets = "..", live = true, tiles = false,
+        finished = all(!=("running"), states), assets = "..", tiles = false,
     )
     REPORTS[name] = (; name, title = spec.title, runs = spec.runs, labels = spec.labels, mtime = changed,
                      updated = Dates.format(now(UTC), "yyyy-mm-ddTHH:MM:SSZ"), state = any(==("running"), states) ? "running" : "finished")
@@ -136,7 +136,7 @@ function build_run(live, site, name)
         # a job over a subset of the instances is compared over that subset
         only = (m = match(r"\"only\"\s*:\s*\[([^\]]*)\]", text); m === nothing ? nothing : Set(x[1] for x in eachmatch(r"\"([A-Za-z0-9_.+-]+)\"", m[1]))),
         title, link,
-        finished = state != "running", assets = "..", live = true,
+        finished = state != "running", assets = "..",
     )
     updated = Dates.format(now(UTC), "yyyy-mm-ddTHH:MM:SSZ")
     by = json_field(text, "by")

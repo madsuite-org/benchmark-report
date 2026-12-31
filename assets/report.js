@@ -1,5 +1,5 @@
 function bind(){
-document.querySelectorAll('.prof').forEach(p=>{const s=p.querySelector('svg'),t=p.querySelector('.tip'),l=p.querySelector('.x');
+document.querySelectorAll('.prof').forEach(p=>{if(p.bound)return;p.bound=true;const s=p.querySelector('svg'),t=p.querySelector('.tip'),l=p.querySelector('.x');
 const d=JSON.parse(s.dataset.c);
 s.addEventListener('pointermove',e=>{const r=s.getBoundingClientRect(),x=(e.clientX-r.left)*d.w/r.width;
 if(x<d.l||x>d.r){t.style.display='none';l.style.display='none';return}
@@ -13,78 +13,93 @@ const q=document.querySelector('#filter'),only=document.querySelector('#failed')
 // thousands of instances (CUTEst: about 100,000 cells in a report) is not laid out at once, which
 // froze the browser (Sungho); the filter, failures-only and sorting work on all of them
 // the rows come in a <template> beside the table, which the browser parses without laying out
-document.querySelectorAll('table.cases').forEach(tb=>{const body=tb.tBodies[0],tpl=tb.parentNode.querySelector('template.caserows');
-const all=tpl?[...tpl.content.querySelectorAll('tr')]:[...body.rows];let shown=all,page=0;
+document.querySelectorAll('table.cases').forEach(tb=>{if(tb.renew)return;const body=tb.tBodies[0],tpl=tb.parentNode.querySelector('template.caserows');
+const rowsOf=(t,p)=>p?[...p.content.querySelectorAll('tr')]:[...t.tBodies[0].rows];
+let all=rowsOf(tb,tpl),shown=all,page=0,order=null;
 let nav=tb.parentNode.nextElementSibling;if(!nav||!nav.classList.contains('casepages')){nav=document.createElement('nav');nav.className='pages casepages';nav.setAttribute('aria-label','Pages of instances');tb.parentNode.after(nav)}
 const render=()=>{const pages=Math.max(1,Math.ceil(shown.length/CASES_PER_PAGE));page=Math.min(page,pages-1);
-const f=document.createDocumentFragment();shown.slice(page*CASES_PER_PAGE,(page+1)*CASES_PER_PAGE).forEach(r=>f.append(r));body.replaceChildren(f);
+const here=shown.slice(page*CASES_PER_PAGE,(page+1)*CASES_PER_PAGE);
+if(here.length!==body.rows.length||here.some((r,i)=>r!==body.rows[i]))body.replaceChildren(...here);
 nav.innerHTML=pages<2?'':[...Array(pages).keys()].map(i=>'<a href="#" data-p="'+i+'"'+(i===page?' class="active" aria-current="page"':'')+'>'+(i+1)+'</a>').join(' ')+' <span class="m">'+shown.length+' instances</span>';
 nav.querySelectorAll('a').forEach(a=>a.addEventListener('click',e=>{e.preventDefault();page=+a.dataset.p;render()}))};
-const show=()=>{const v=q?q.value.toLowerCase():'',f=only&&only.checked;
-shown=all.filter(r=>r.cells[0].textContent.toLowerCase().includes(v)&&(!f||r.querySelector('.fail')));page=0;render()};
+const pick=()=>{const v=q?q.value.toLowerCase():'',f=only&&only.checked;
+shown=all.filter(r=>r.cells[0].textContent.toLowerCase().includes(v)&&(!f||r.querySelector('.fail')))},show=()=>{pick();page=0;render()};
 q&&q.addEventListener('input',show);only&&only.addEventListener('change',show);
 // a header in the second row counts the cells spanning both rows before it
 const head=tb.tHead.rows,spanned=head.length>1?[...head[0].cells].filter(c=>c.rowSpan>1).length:0;
 tb.querySelectorAll('th.s').forEach(h=>{let up=true;h.addEventListener('click',()=>{const i=h.cellIndex+(h.parentNode===head[0]?0:spanned);up=!up;
 const key=r=>{const v=r.cells[i].textContent,n=parseFloat(v);return isNaN(n)?v:n};
-all.sort((a,b)=>{const x=key(a),y=key(b),c=x<y?-1:x>y?1:0;return up?-c:c});show()})});
+const dir=up?-1:1;order=(a,b)=>{const x=key(a),y=key(b);return dir*(x<y?-1:x>y?1:0)};all.sort(order);show()})});
+// the rows of a newer copy of the page: the filter, the sorting and the page shown stay as they are
+tb.renew=(t,p)=>{const old=new Map(all.map(r=>[r.cells[0].textContent,r]));
+all=rowsOf(t,p).map(r=>{const o=old.get(r.cells[0].textContent);if(!o)return r;sync(o,r);return o});if(order)all.sort(order);pick();render()};
 render()})
 }
-// the list of runs: a search over every column, and pages of RUNS_PER_PAGE; both kept across the
 // the tab of the page shown
 function markTab(){const here=location.pathname.split('/').pop()||'index.html';
 document.querySelectorAll('.bar nav.tabs a').forEach(a=>{const on=a.getAttribute('href')===here;a.classList.toggle('active',on);on?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current')})}
 markTab();
-// live refresh, which replaces the table
+// the list of runs: a search over every column, and pages of RUNS_PER_PAGE; both kept across the
+// live refresh
 const RUNS_PER_PAGE=10,CASES_PER_PAGE=100;let runQuery='',runPage=0;
 function bindRuns(){const tb=document.querySelector('#runs'),q=document.querySelector('#runsearch'),nav=document.querySelector('#runpages');
-if(!tb||!q||!nav)return;q.value=runQuery;
+if(!tb||!q||!nav)return;if(q.value!==runQuery)q.value=runQuery;
 const show=()=>{const v=runQuery.toLowerCase(),rows=[...tb.tBodies[0].rows],hit=rows.filter(r=>r.textContent.toLowerCase().includes(v)),
 pages=Math.max(1,Math.ceil(hit.length/RUNS_PER_PAGE));runPage=Math.min(runPage,pages-1);
 rows.forEach(r=>r.style.display='none');hit.slice(runPage*RUNS_PER_PAGE,(runPage+1)*RUNS_PER_PAGE).forEach(r=>r.style.display='');
 nav.innerHTML=pages<2?'':[...Array(pages).keys()].map(i=>'<a href="#" data-p="'+i+'"'+(i===runPage?' class="active" aria-current="page"':'')+'>'+(i+1)+'</a>').join(' ');
 nav.querySelectorAll('a').forEach(a=>a.addEventListener('click',e=>{e.preventDefault();runPage=+a.dataset.p;show()}))};
-q.addEventListener('input',()=>{runQuery=q.value;runPage=0;show()});show()}
+if(!q.bound){q.bound=true;q.addEventListener('input',()=>{runQuery=q.value;runPage=0;bindRuns()})}show()}
 bindRuns();
 bind();
 document.querySelectorAll('pre.log').forEach(b=>b.scrollTop=b.scrollHeight);
-// while a run is going, take the page again every two seconds and swap its content in place
-// the browser asks the server whether the page has changed, and downloads it only if so
-let seen,touched=0,pressed=false;
-// the new content waits while the reader is scrolling or touching the page: swapping it in then
-// would cut the gesture short and throw the table back
+// While a run is going, the page is asked for again every REFRESH ms, and only what has changed in it is
+// changed on the screen: the elements stay, and with them where the reader has scrolled to, the page and
+// sorting of a table, what is selected, typed or open (Sungho). A finished run's page never refreshes.
+const REFRESH=15000;let seen,touched=0,pressed=false;
+// a change waits while the reader is scrolling or touching the page, or filling in a form
 for(const k of ['scroll','wheel','touchmove'])addEventListener(k,()=>touched=Date.now(),{capture:true,passive:true});
 addEventListener('pointerdown',()=>{pressed=true;touched=Date.now()},{capture:true,passive:true});
 for(const k of ['pointerup','pointercancel','touchend'])addEventListener(k,()=>{pressed=false;touched=Date.now()},{capture:true,passive:true});
-// a page too large to swap in without freezing the browser (a report of a whole set) says that it has
-// new results, checked every 30 s, rather than swapping itself
-const HEAVY=document.querySelectorAll('#live td').length>20000;let lastCheck=0;
-if(document.querySelector('meta[name=live]'))setInterval(async()=>{
-if(HEAVY){if(Date.now()-lastCheck<30000)return;lastCheck=Date.now();
-const c=new AbortController(),r=await fetch(location.href,{cache:'no-cache',signal:c.signal});const v=r.headers.get('last-modified');c.abort();
-if(!seen){seen=v;return}if(v&&v!==seen&&!document.querySelector('#newresults')){const b=document.createElement('button');b.id='newresults';
-b.className='btn btn-sm btn-primary newresults';b.textContent='New results: reload';b.onclick=()=>location.reload();document.querySelector('.bar .line')?.append(' ',b)}return}
-if(pressed||Date.now()-touched<2500)return;
-// nor while the reader is filling in a form (adding a column, say), whose input it would throw away
-const typing=()=>document.activeElement?.matches?.('#live input:not([type=hidden]),#live select,#live textarea');
-if(typing())return;
-const r=await fetch(location.href,{cache:'no-cache'});if(!r.ok)return;
-const v=r.headers.get('etag')||r.headers.get('last-modified');if(v&&v===seen)return;
-if(pressed||Date.now()-touched<2500||typing())return;seen=v;
-const d=new DOMParser().parseFromString(await r.text(),'text/html'),q=document.querySelector('#filter')?.value,c=document.querySelector('#failed')?.checked;
-// keep where the reader had scrolled every table to, and any open menu, across the swap
-// a log followed at its end keeps following it; anything else stays where it was
-const SCROLLS='#live .wide,#live .scroll,#live pre.log';
-const kept=[...document.querySelectorAll(SCROLLS)].map(b=>[b.scrollLeft,b.scrollTop,b.scrollHeight-b.scrollTop-b.clientHeight<4]);
-const open=[...document.querySelectorAll('#live details[open]')].map(x=>x.querySelector('summary')?.textContent);
-const FIELDS='#live form input[name]:not([type=hidden]),#live form select[name]';
-const filled=[...document.querySelectorAll(FIELDS)].map(x=>[x.form?.getAttribute('action')+'|'+x.name,x.value]);
-document.querySelector('#live').replaceWith(d.querySelector('#live'));bind();bindRuns();markTab();localTimes();
-document.querySelectorAll(SCROLLS).forEach((b,i)=>{if(!kept[i])return;b.scrollLeft=kept[i][0];
-b.scrollTop=b.matches('pre.log')&&kept[i][2]?b.scrollHeight:kept[i][1]});
-document.querySelectorAll('#live details').forEach(x=>{if(open.includes(x.querySelector('summary')?.textContent))x.open=true});
-document.querySelectorAll(FIELDS).forEach(x=>{const k=x.form?.getAttribute('action')+'|'+x.name,f=filled.find(e=>e[0]===k);if(f&&f[1])x.value=f[1]});
-if(q||c){const f=document.querySelector('#filter');f.value=q||'';document.querySelector('#failed').checked=c;f.dispatchEvent(new Event('input'))}},2000);
+const busy=()=>pressed||Date.now()-touched<2500||document.activeElement?.matches?.('#live form input:not([type=hidden]),#live select,#live textarea');
+// what an element is, to find the one it was in the page before: a row by its first cell
+const kind=x=>x.nodeName+(x.nodeType!==1?'':'#'+x.id+'|'+(x.nodeName==='TR'?x.cells[0]?.textContent:x.nodeName==='DIV'?x.classList[0]||'':/^H\d$/.test(x.nodeName)?x.textContent:''));
+// make the shown node `a` what the new page's `b` is
+function sync(a,b){
+if(a.nodeType!==1){if(a.data!==b.data)a.data=b.data;return}
+if(a.isEqualNode(b)||a.id==='runpages'||a.nodeName==='TEXTAREA')return;
+if(a.matches('time.lt')&&a.getAttribute('datetime')===b.getAttribute('datetime')||a.matches('.ago')&&a.dataset.t===b.dataset.t)return;
+if(a.matches('.prof')){if(a.querySelector('svg')?.dataset.c!==b.querySelector('svg')?.dataset.c){a.replaceChildren(...b.childNodes);a.bound=false}return}
+const tb=a.querySelector(':scope>table.cases'),nt=b.querySelector(':scope>table.cases');
+if(tb&&nt){if(tb.renew&&tb.tHead.isEqualNode(nt.tHead))tb.renew(nt,b.querySelector('template.caserows'));else a.replaceChildren(...b.childNodes);return}
+for(const t of b.attributes)if(a.getAttribute(t.name)!==t.value)a.setAttribute(t.name,t.value);
+for(const t of [...a.attributes])if(!b.hasAttribute(t.name)&&t.name!=='open'&&t.name!=='style')a.removeAttribute(t.name);
+const value=a.nodeName==='SELECT'?a.value:null,mine=[...a.childNodes].filter(x=>x.nodeType!==1||!x.matches('.casepages')),theirs=[...b.childNodes],left=new Map();
+for(const x of theirs)left.set(kind(x),(left.get(kind(x))||0)+1);
+// something put before an element of the same kind is new, not that element changed
+const same=(m,i)=>m.nodeType===1&&theirs.length<200&&!m.isEqualNode(theirs[i])&&theirs.slice(i+1).some(y=>m.isEqualNode(y));
+let j=0;for(const [i,x] of theirs.entries()){const k=kind(x);
+if(j<mine.length&&same(mine[j],i)){left.set(k,left.get(k)-1);a.insertBefore(x,mine[j]);continue}
+while(j<mine.length&&kind(mine[j])!==k&&!left.get(kind(mine[j])))mine[j++].remove();
+left.set(k,left.get(k)-1);
+if(j<mine.length&&kind(mine[j])===k)sync(mine[j++],x);else a.insertBefore(x,mine[j]||null)}
+while(j<mine.length)mine[j++].remove();
+if(value!==null&&[...a.options].some(o=>o.value===value))a.value=value}
+function refresh(text){const d=new DOMParser().parseFromString(text,'text/html'),fresh=d.querySelector('#live'),live=document.querySelector('#live');if(!fresh)return;
+// what is under the bar at the top of the window stays there, whatever was added above it
+const bar=document.querySelector('.bar')?.getBoundingClientRect().bottom||0,marks=[];
+if(scrollY>0)for(let x=document.elementFromPoint(innerWidth/2,Math.max(bar,0)+12);x&&live.contains(x)&&x!==live&&x.nodeName!=='MAIN';x=x.parentNode)marks.push([x,x.getBoundingClientRect().top]);
+// a log followed at its end keeps following it
+const followed=[...document.querySelectorAll('#live pre.log')].filter(x=>x.scrollHeight-x.scrollTop-x.clientHeight<4);
+sync(live,fresh);bind();bindRuns();markTab();localTimes();
+document.querySelectorAll('.casepages').forEach(x=>{if(!x.previousElementSibling?.querySelector('table.cases'))x.remove()});
+followed.forEach(x=>x.scrollTop=x.scrollHeight);
+const mark=marks.find(m=>m[0].isConnected);if(mark){const dy=mark[0].getBoundingClientRect().top-mark[1];if(Math.abs(dy)>=1)scrollBy({top:dy,behavior:'instant'})}
+if(!d.querySelector('meta[name=live]'))clearInterval(timer)}
+let timer;if(document.querySelector('meta[name=live]')){document.documentElement.style.overflowAnchor='none';
+timer=setInterval(async()=>{if(document.hidden||busy())return;
+let r,text;try{r=await fetch(location.href,{cache:'no-cache'});if(!r.ok)return;text=await r.text()}catch{return}
+if(text===seen||busy())return;seen=text;refresh(text)},REFRESH)}
 // how long ago the shown data was built, so that a live page visibly is one
 setInterval(()=>document.querySelectorAll('.ago').forEach(a=>{const s=Math.max(0,Math.round((Date.now()-Date.parse(a.dataset.t))/1000));
 a.textContent=s<90?s+' s ago':s<5400?Math.round(s/60)+' min ago':localTime(new Date(a.dataset.t));
