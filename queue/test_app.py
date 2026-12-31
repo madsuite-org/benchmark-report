@@ -1517,6 +1517,16 @@ class TestServer(Base):
         slow = lambda t: {"P": {"status": "1", "t_total": str(t)}}
         cols_.sets, cols_.res = ["cops"], {"": {"G": {("cops", c): slow(t) for (_, _, c), t in zip(cols_.cols, (1, 10, 2, 30, 5))}}}
         self.assertEqual(re.findall(r"<td>([0-9.]+)</td>(?=<td class=.g|</tr>)", app.solverpages.summary_table(cols_, "G")), ["1.00", "1.00", "2.00", "3.00", "1.00"])
+        # the last row is over all sets, of the instances every column has (Sungho judges on the count solved)
+        cols_.sets, G = ["cops", "cutest", "lone"], cols_.res[""]["G"]
+        for n, (_, _, c) in enumerate(cols_.cols):
+            G[("cutest", c)] = {"Q": {"status": "1", "t_total": "0"}, "R": {"status": "4" if n == 1 else "2", "t_total": "0"}, **({"only": {"status": "1", "t_total": "0"}} if n == 0 else {})}
+        G[("lone", "other")] = {"Z": {"status": "1", "t_total": "1"}}
+        last = lambda: re.findall(r"<tr[^>]*>.*?</tr>", app.solverpages.summary_table(cols_, "G"))[-1]
+        self.assertNotIn("<td>all</td>", last()); cols_.total = True
+        self.assertIn("<td>all</td><td>3/4</td>", last()); self.assertEqual(re.findall(r'class="g">(\d+)', last()), ["3", "2", "3", "3", "3"])
+        self.assertIn('<td class="g">3</td><td>0.32</td><td>1.00</td>', last())       # (11 * 10 * 10)^(1/3) - 10
+        self.assertIn("<td>all</td>", self.get(f"/madfuse/report-{both['id']}/", "alice")[1])
         # a report made on the dashboard from the runs ticked there: any number of them
         self.assertIn(f'name="run" style="width:auto;margin:0" value="{new["id"]}:madfuse_shifted"', self.get("/madfuse/", "alice")[1])
         def ticked(user, title, *runs):

@@ -160,11 +160,12 @@ class Side:
     package's configurations have variants (`solver.variant_of`), each in the group of its own, that are not listed here.
     `former`: the repository of its jobs that do not name theirs, from before it moved. `systems`: for a
     package whose jobs take solver options, the values of its option `system` with the configuration each is
-    compared as, the first for options without one. `remark`: a sentence under its summaries.
+    compared as, the first for options without one. `remark`: a sentence under its summaries. `total`: whether they end in a row over all sets.
     `host`: the name of a site of its own, an introduction at / and the documentation at /docs/; `open`: which of
     the two (`site`, `docs`) anyone may read, the rest being for those who may read the package."""
 
-    def __init__(self, key, name, repo, harness, default, sets, known, prefix, pages, configs, about="", devices=("cpu", "cuda"), private=False, apart=(), renamed={}, former="", default_config="default", systems=None, remark="", host="", open=()):
+    def __init__(self, key, name, repo, harness, default, sets, known, prefix, pages, configs, about="", devices=("cpu", "cuda"), private=False, apart=(), renamed={}, former="", default_config="default", systems=None, remark="", host="", open=(), total=False):
+        self.total = total
         self.host, self.open = host, open
         self.devices, self.private, self.apart, self.renamed = devices, private, apart, renamed
         self.former, self.default_config, self.systems, self.remark = former, default_config, systems, remark
@@ -190,7 +191,7 @@ SIDES = {
                              "madnlp_condensed_preset": "madnlp_condensed"},
                     former="madsuite-org/MadFuse.jl", default_config="madfuse_condensed",
                     systems={"condensed": "madfuse_condensed", "augmented": "madfuse_shifted"},
-                    host="madfuse.madsuite.org",
+                    host="madfuse.madsuite.org", total=True,
                     remark="In the condensed columns, both solvers use the augmented system for a model with long constraint rows."),
 }
 
@@ -2879,7 +2880,7 @@ def side_columns(side, runs, root_of, own=False):
             seen.add(side.renamed.get(config, config))
             name = CONFIG_LABELS.get(config, (side.name if own else label) + (config_suffix(side, config) if several else ""))
             cols.append((name, root_of(j), config))
-    return solverpages.Columns(cols, tuple(side.sets.split(",")), side.apart, renamed)
+    return solverpages.Columns(cols, tuple(side.sets.split(",")), side.apart, renamed, side.total)
 
 
 def side_commit(side, j):

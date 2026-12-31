@@ -144,9 +144,11 @@ class Columns:
     others' ratios are to. `apart`: groups of configurations that are not to be compared with each other
     (Sungho): all are columns of one table, as on MadNLP's pages (Sungho), and each one's ratio is to the first
     column of its own group.
-    `renamed`: former names of configurations, `{old: new}`; everything here has the new ones."""
+    `renamed`: former names of configurations, `{old: new}`; everything here has the new ones.
+    `total`: a last row of the summary, over all the sets."""
 
-    def __init__(self, cols, sets_order=(), apart=(), renamed={}):
+    def __init__(self, cols, sets_order=(), apart=(), renamed={}, total=False):
+        self.total = total
         same = lambda config: renamed.get(config, config)
         self.cols, self.apart = [(label, root, same(config)) for label, root, config in cols], apart
         self.res = {root: {m: {(s, same(c)): rows for (s, c), rows in files.items()} for m, files in results_of(root).items()} for _, root, _ in cols}
@@ -178,6 +180,21 @@ def summary_table(cols, machine):
                '<th rowspan="2" title="instances every column has a result for, out of all">instances</th>')
     out.extend(f'<th colspan="3" class="g">{e(cols.cols[i][0])}</th>' for i in here)
     out.append("</tr><tr>" + '<th class="g">solved</th><th>SGM (s)</th><th>×</th>' * len(here) + "</tr></thead><tbody>")
+    def cells(rows_of):
+        """The cells of each column `i` for its results `rows_of[i]`, None where it has none."""
+        first = {}
+        for i in here:
+            rows = rows_of[i]
+            if rows is None:
+                out.append('<td class="g"></td><td></td><td></td>')
+                continue
+            g = sgm([score(r) for r in rows])
+            first_ = first.setdefault(cols.group(i), g)
+            ratio = g / first_ if first_ and math.isfinite(g) else math.nan
+            out.append(f'<td class="g">{sum(map(solved, rows))}</td><td>{g:.2f}</td><td>{ratio:.2f}</td>' if rows else
+                       '<td class="g">0</td><td>–</td><td>–</td>')
+        out.append("</tr>")
+    every, size, shown = {i: [] for i in here}, 0, 0
     for set_ in cols.sets:
         per = cols.rows(machine, set_)
         if all(per[i] is None for i in here):
@@ -185,18 +202,15 @@ def summary_table(cols, machine):
         common = cols.common(machine, set_)
         total = len(set().union(*(set(p) for p in per if p is not None)))
         out.append(f'<tr><td><a href="{e(set_)}.html">{e(set_)}</a></td><td>{len(common)}/{total}</td>')
-        first = {}
-        for i in here:
-            rows = per[i]
-            if rows is None:
-                out.append('<td class="g"></td><td></td><td></td>')
-                continue
-            g = sgm([score(rows[k]) for k in common])
-            first_ = first.setdefault(cols.group(i), g)
-            ratio = g / first_ if first_ and math.isfinite(g) else math.nan
-            out.append(f'<td class="g">{sum(solved(rows[k]) for k in common)}</td><td>{g:.2f}</td><td>{ratio:.2f}</td>' if common else
-                       '<td class="g">0</td><td>–</td><td>–</td>')
-        out.append("</tr>")
+        cells({i: None if per[i] is None else [per[i][k] for k in common] for i in here})
+        shown += 1
+        if all(per[i] is not None for i in here):       # the total is over what every column has
+            size += total
+            for i in here:
+                every[i] += [per[i][k] for k in common]
+    if cols.total and shown > 1:
+        out.append(f'<tr class="fw-bold"><td>all</td><td>{len(every[here[0]])}/{size}</td>')
+        cells(every)
     out.append("</tbody></table></div>")
     return "".join(out)
 
