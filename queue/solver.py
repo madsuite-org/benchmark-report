@@ -96,7 +96,8 @@ def meta(root, machine):
 
 def machine_line(root, machine):
     m = meta(root, machine)
-    parts = [m.get("host", ""), m.get("cpu_model", ""), (f'{m["gpu_name"]}, CUDA {m.get("cuda_runtime", "")}' if m.get("gpu_name") else "")]
+    runtime = f'ROCm {m["rocm_runtime"]}' if m.get("rocm_runtime") else f'CUDA {m.get("cuda_runtime", "")}'
+    parts = [m.get("host", ""), m.get("cpu_model", ""), f'{m["gpu_name"]}, {runtime}' if m.get("gpu_name") else ""]
     return ", ".join(p for p in parts if p)
 
 

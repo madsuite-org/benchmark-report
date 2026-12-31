@@ -1250,7 +1250,7 @@ class TestServer(Base):
         refusals marked and not tried again, and nothing but the name where anyone may read."""
         self.cfg.uploads = os.path.join(self.dir, "up"); os.makedirs(self.cfg.uploads)
         post = lambda data: self.call_api("POST", "/queue/api/jobs", {"project": "madfuse", "external": True, "master": True} | data, token="tok-alice")
-        for bad in ({"devices": "cpu"}, {"devices": "cpu,cuda"}, {"config": "highs"}, {"sets": "netlib"}, {"options": "tol=1"}):
+        for bad in ({"devices": "cpu"}, {"devices": "cpu,cuda"}, {"devices": "cuda,amdgpu"}, {"config": "highs"}, {"sets": "netlib"}, {"options": "tol=1"}):
             self.assertEqual(post(bad)[0], 400, bad)
         code, named = post({"sets": "mittelmann"}); self.assertEqual(code, 201, named)          # a set run only when named
         self.assertEqual(next(x for x in self.q.data["jobs"] if x["id"] == named["id"])["sets"], "mittelmann")
@@ -1369,6 +1369,18 @@ class TestServer(Base):
                          [("cops", "1/1", "0", "1"), ("mittelmann", "1/1", "1", "1")])
         self.assertEqual(report([{"job": new["id"], "config": "madfuse_condensed", "label": "x"}, {"job": job["id"], "config": "madnlp", "label": "x"}])[0], 400)
         self.assertEqual([post({"config": c})[0] for c in ("madfuse", "other_shifted", "madfuse_shifted_B", "madfuseb_other", "xmadfuse_shifted")], [400] * 5)
+        # a run on another card, in a report: under that card's own heading
+        code, amd = post({"config": "madfuse_condensed", "sets": "mittelmann", "devices": "amdgpu"}); self.assertEqual(code, 201, amd)
+        j_ = next(x for x in self.q.data["jobs"] if x["id"] == amd["id"]); self.assertEqual(j_["devices"], "amdgpu")
+        body = self.make_tar({"R/mittelmann_madfuse_condensed.csv": files["G/mittelmann_madfuse_condensed.csv"],
+                              "R/mittelmann_madfuse_condensed.csv.meta.toml": 'device = "amdgpu"\nhost = "n3"\ngpu_name = "Card"\nrocm_runtime = "6.0"\n'})
+        self.assertEqual(self.request("POST", f"/queue/api/jobs/{amd['id']}/files?node=n&state=running&host=n3", body,
+                                      {"Authorization": "Bearer " + amd["token"], "Content-Length": str(len(body))})[0], 200)
+        code, mixed = report([{"job": new["id"], "config": "madfuse_condensed", "label": "x"}, {"job": amd["id"], "config": "madfuse_condensed", "label": "y"}]); self.assertEqual(code, 201, mixed)
+        page = self.get(f"/madfuse/report-{mixed['id']}/", "alice")[1]
+        self.assertIn("Card, ROCm 6.0", page); self.assertNotIn("CUDA", page.split("<h2>R</h2>")[1])
+        self.assertEqual([re.findall(r">(x|y)</th>", t) for t in page.split("<h2>")[1:3]], [["x"], ["y"]])
+        self.assertIn("AMD GPU", app.job_details(self.cfg, j_))
         # a run of a single configuration shares a column too
         code, single = post({"config": "madfuse_condensed", "sets": "mittelmann"}); self.assertEqual(code, 201, single)
         body = self.make_tar({k: t for k, t in files.items() if "madfuse_condensed" in k})

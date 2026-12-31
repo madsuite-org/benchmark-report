@@ -178,7 +178,7 @@ SIDES = {
                     # by solver and KKT system; and the former names, until its harness has these
                     {"madfuse_condensed", "madfuse_shifted", "madnlp_condensed", "madnlp_shifted",
                      "default", "tuned", "shifted", "madnlp", "condensed"},
-                    devices=("cuda",), private=True,
+                    devices=("cuda", "amdgpu"), private=True,
                     apart=(("madfuse_condensed", "tuned", "madnlp_condensed"), ("madfuse_shifted", "madnlp_shifted")),
                     renamed={"default": "madfuse_condensed", "shifted": "madfuse_shifted", "condensed": "madnlp_condensed", "madnlp": "madnlp_shifted"}),
 }
@@ -1972,7 +1972,7 @@ def describe(j):
     if st["options"]:
         out.append(st["options"])
     if st["devices"] != DEFAULTS["devices"]:
-        out.append({"cpu": "CPU only", "cuda": "GPU only"}[st["devices"]])
+        out.append({"cpu": "CPU only", "cuda": "GPU only", "amdgpu": "AMD GPU"}[st["devices"]])
     return ", ".join(out)
 
 
@@ -2326,7 +2326,7 @@ def job_details(cfg, j):
               ("note", e(j["purpose"])) if j.get("purpose") else None,
               ("against", ", ".join(f"job {int(i)}" for i in j["against"])) if j.get("against") else None,
               ("runs", what + ((f' at <code>{sha[:8]}</code>' if j.get("local") else f' at <a href="https://github.com/{repo_of(cfg, j)}/commit/{sha}"><code>{sha[:8]}</code></a>') if sha else "")),
-              ("device", e(st["devices"].replace("cuda", "GPU").replace("cpu", "CPU"))),
+              ("device", e(st["devices"].replace("amdgpu", "AMD GPU").replace("cuda", "GPU").replace("cpu", "CPU"))),
               ("configuration", e(st["config"])),
               ("options", f"<code>{e(st['options'])}</code>") if st["options"] else None,
               ("sets", e(j["sets"])) if j.get("sets") and j["sets"] != "acopf,cops,mittelmann,cutest" else None,
@@ -3136,8 +3136,9 @@ def handler(cfg, q):
                     if not all(map(side.takes, configs_)) or settings["options"] or settings["harness"] or data.get("subset"):
                         return reply(400, {"error": f"A {side.name} job takes devices, sets, instances, note, label and a configuration of "
                                                     + ", ".join(sorted(side.configs)) + "."})
-                    settings["devices"] = settings["devices"] if data.get("devices") else ",".join(side.devices)
-                    if not set(settings["devices"].split(",")) <= set(side.devices):
+                    settings["devices"] = settings["devices"] if data.get("devices") else ",".join(d for d in side.devices if d != "amdgpu")        # that one when asked
+                    devices = settings["devices"].split(",")
+                    if not set(devices) <= set(side.devices) or "amdgpu" in devices and len(devices) > 1:
                         return reply(400, {"error": f"A {side.name} job runs on {' or '.join(side.devices)}: give \"devices\"."})
                     if not data.get("external"):
                         return reply(400, {"error": f"A {side.name} job runs where you start its nodes: create it with \"external\": true."})
