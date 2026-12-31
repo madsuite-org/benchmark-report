@@ -64,7 +64,7 @@ def results(root):
             continue
         files = {}
         for f in sorted(os.listdir(d)):
-            mm = re.fullmatch(r"([a-z]+)_([A-Za-z0-9_.+-]+)\.csv", f)
+            mm = re.fullmatch(rf"({SET_NAME})_([A-Za-z0-9_.+-]+)\.csv", f)
             if mm:
                 files[(mm[1], mm[2])] = read_rows(os.path.join(d, f))
         if files:
@@ -121,6 +121,10 @@ def letter(r):
 
 def name_of(config, labels):
     return labels.get(config, config)
+
+
+# a set's name, as result files start with it: letters, or one of these, whose first word is another set's
+SET_NAME = "(?:acopf_api|acopf_sad|[a-z]+)"
 
 
 def variant_of(config, base):

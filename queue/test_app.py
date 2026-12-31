@@ -1263,16 +1263,24 @@ class TestServer(Base):
         refusals marked and not tried again, and nothing but the name where anyone may read."""
         self.cfg.uploads = os.path.join(self.dir, "up"); os.makedirs(self.cfg.uploads)
         post = lambda data: self.call_api("POST", "/queue/api/jobs", {"project": "madfuse", "external": True, "master": True} | data, token="tok-alice")
-        for bad in ({"devices": "cpu"}, {"devices": "cpu,cuda"}, {"devices": "cuda,amdgpu"}, {"config": "highs"}, {"sets": "netlib"}, {"options": "tol=1"}):
+        for bad in ({"devices": "cpu"}, {"devices": "cpu,cuda"}, {"devices": "cuda,amdgpu"}, {"config": "highs"}, {"sets": "netlib"}, {"options": "tol"}, {"options": "tol=1,tol=2"}, {"config": "tuned"}):
             self.assertEqual(post(bad)[0], 400, bad)
+        code, new = post({}); self.assertEqual(code, 201, new)
+        first = next(x for x in self.q.data["jobs"] if x["id"] == new["id"])
+        self.assertEqual((first["config"], first["sets"], app.repo_of(self.cfg, first)), ("madfuse_condensed", "acopf,cops,mittelmann,cutest", "madsuite-org/madfuse"))
+        # configurations of older jobs, which no new job can have, and the repository they were of
+        side = app.SIDES["madfuse"]; was = side.configs; self.addCleanup(setattr, side, "configs", was)
+        side.configs = was | {"default", "tuned", "shifted", "condensed", "madnlp_condensed", "madnlp_shifted"}
         code, named = post({"sets": "mittelmann"}); self.assertEqual(code, 201, named)          # a set run only when named
         self.assertEqual(next(x for x in self.q.data["jobs"] if x["id"] == named["id"])["sets"], "mittelmann")
         self.assertEqual(post({"sets": "cutest"})[0], 201)
         self.assertEqual(post({"config": "default,condensed,shifted,madnlp"})[0], 201)
-        code, job = post({"config": "default,tuned,madnlp,condensed", "options": "", "devices": "cuda"})
+        code, job = post({"config": "default,tuned,madnlp,condensed", "options": "", "devices": "cuda", "sets": "acopf,cops"})
         self.assertEqual(code, 201, job)
         j = next(x for x in self.q.data["jobs"] if x["id"] == job["id"])
         self.assertEqual((j["devices"], j["sets"], j["config"]), ("cuda", "acopf,cops", "default,tuned,madnlp,condensed"))
+        j.pop("repo"); self.assertEqual(app.repo_of(self.cfg, j), "madsuite-org/MadFuse.jl")
+        self.assertIn("madsuite-org/MadFuse.jl/commit/", app.job_details(self.cfg, j))
         self.assertTrue(app.folder(j).startswith("fuse-x"))
         # its workers page, from the start and with a node setting up
         self.assertIn("<h1>Workers</h1>", self.get(f"/madfuse/{app.folder(j)}/workers.html", "alice")[1])
@@ -1382,6 +1390,20 @@ class TestServer(Base):
                          [("cops", "1/1", "0", "1"), ("mittelmann", "1/1", "1", "1")])
         self.assertEqual(report([{"job": new["id"], "config": "madfuse_condensed", "label": "x"}, {"job": job["id"], "config": "madnlp", "label": "x"}])[0], 400)
         self.assertEqual([post({"config": c})[0] for c in ("madfuse", "other_shifted", "madfuse_shifted_B", "madfuseb_other", "xmadfuse_shifted")], [400] * 5)
+        # solver options: a configuration named by a hash of them, in the tables of their preset; a set whose name has another's in it
+        code, own = post({"options": "preset=shifted,mu_init=0.01", "sets": "acopf_api,acopf"}); self.assertEqual(code, 201, own)
+        j_ = next(x for x in self.q.data["jobs"] if x["id"] == own["id"])
+        self.assertEqual((j_["config"], app.options_config("mu_init=0.01, preset=shifted".replace(" ", ""))), ("custom-" + hashlib.sha1(b"mu_init=0.01,preset=shifted").hexdigest()[:8],) * 2)
+        meta_ = 'device = "cuda"\nhost = "n2"\n'
+        body = self.make_tar({f"G/{s_}_{j_['config']}.csv{x}": t for s_ in ("acopf", "acopf_api") for x, t in (("", head + f"{s_}_1,1,9,2,1,0,900,0,1e-9,1e-9,0.1\n"), (".meta.toml", meta_))})
+        self.assertEqual(self.request("POST", f"/queue/api/jobs/{own['id']}/files?node=n&state=running&host=n2", body,
+                                      {"Authorization": "Bearer " + own["token"], "Content-Length": str(len(body))})[0], 200)
+        page = self.get(f"/madfuse/{app.folder(j_)}/", "alice")[1]
+        self.assertEqual(sorted(re.findall(r'<tr><td><a href="([a-z_]+)\.html">.*?</td><td>(\d+/\d+)</td>', page)), [("acopf", "1/1"), ("acopf_api", "1/1")])
+        self.assertIn("acopf_api_1", self.get(f"/madfuse/{app.folder(j_)}/acopf_api.html", "alice")[1])
+        code, mixed = report([{"job": own["id"], "label": "opts"}, {"job": new["id"], "config": "madnlp_shifted", "label": "ref"}, {"job": new["id"], "config": "madnlp_condensed", "label": "cond"}])
+        self.assertEqual(code, 201, mixed)
+        self.assertEqual([re.findall(r">(opts|ref|cond)[^<]*</th>", t) for t in self.get(f"/madfuse/report-{mixed['id']}/", "alice")[1].split("<table")[1:]], [["opts", "ref"], ["cond"]])
         # a run on another card, in a report: under that card's own heading
         code, amd = post({"config": "madfuse_condensed", "sets": "mittelmann", "devices": "amdgpu"}); self.assertEqual(code, 201, amd)
         j_ = next(x for x in self.q.data["jobs"] if x["id"] == amd["id"]); self.assertEqual(j_["devices"], "amdgpu")

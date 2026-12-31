@@ -157,10 +157,14 @@ class Side:
     benchmark/, is run by that repository's runner/publish.sh and not by madbench up. `apart`: groups of
     configurations never compared with each other. `renamed`: the former names of configurations, with
     which the results of older jobs are the same configuration as those of newer ones. A private
-    package's configurations have variants (`solver.variant_of`), each in the group of its own, that are not listed here."""
+    package's configurations have variants (`solver.variant_of`), each in the group of its own, that are not listed here.
+    `former`: the repository of its jobs that do not name theirs, from before it moved. `presets`: for a
+    package whose jobs take solver options, its `preset` option's values with the configuration each is
+    compared as, the first for options without one."""
 
-    def __init__(self, key, name, repo, harness, default, sets, known, prefix, pages, configs, about="", devices=("cpu", "cuda"), private=False, apart=(), renamed={}):
+    def __init__(self, key, name, repo, harness, default, sets, known, prefix, pages, configs, about="", devices=("cpu", "cuda"), private=False, apart=(), renamed={}, former="", default_config="default", presets=None):
         self.devices, self.private, self.apart, self.renamed = devices, private, apart, renamed
+        self.former, self.default_config, self.presets = former, default_config, presets
         self.key, self.name, self.repo, self.harness, self.default = key, name, repo, harness, default
         self.sets, self.known, self.prefix, self.pages, self.configs, self.about = sets, known, prefix, pages, configs, about
 
@@ -174,14 +178,15 @@ SIDES = {
     "madipm": Side("madipm", "MadIPM", "madsuite-org/MadIPM.jl", "https://github.com/madsuite-org/MadIPMBenchmark.jl", "main",
                    "netlib,mm,miplib", {"netlib", "mm", "miplib", "smoke"}, "ipm", solverpages, {"default", "highs"},
                    "LP and QP interior point solver: solve times, iterations and failures, with HiGHS as the reference"),
-    "madfuse": Side("madfuse", "MadFuse", "madsuite-org/MadFuse.jl", "https://github.com/madsuite-org/MadFuse.jl", "main",
-                    "acopf,cops", {"acopf", "cops", "mittelmann", "cutest", "smoke"}, "fuse", solverpages,
-                    # by solver and KKT system; and the former names, until its harness has these
-                    {"madfuse_condensed", "madfuse_shifted", "madnlp_condensed", "madnlp_shifted",
-                     "default", "tuned", "shifted", "madnlp", "condensed"},
+    "madfuse": Side("madfuse", "MadFuse", "madsuite-org/madfuse", "https://github.com/madsuite-org/madfuse", "main",
+                    "acopf,cops,mittelmann,cutest", {"acopf", "cops", "mittelmann", "cutest", "smoke", "acopf_api", "acopf_sad", "luksan"}, "fuse", solverpages,
+                    {"madfuse_condensed", "madfuse_shifted", "madnlp", "madnlp_condensed_preset"},
                     devices=("cuda", "amdgpu"), private=True,
                     apart=(("madfuse_condensed", "tuned", "madnlp_condensed"), ("madfuse_shifted", "madnlp_shifted")),
-                    renamed={"default": "madfuse_condensed", "shifted": "madfuse_shifted", "condensed": "madnlp_condensed", "madnlp": "madnlp_shifted"}),
+                    renamed={"default": "madfuse_condensed", "shifted": "madfuse_shifted", "condensed": "madnlp_condensed", "madnlp": "madnlp_shifted",
+                             "madnlp_condensed_preset": "madnlp_condensed"},
+                    former="madsuite-org/MadFuse.jl", default_config="madfuse_condensed",
+                    presets={"condensed": "madfuse_condensed", "shifted": "madfuse_shifted"}),
 }
 
 
@@ -199,7 +204,23 @@ def is_side(j):
 
 
 def repo_of(cfg, j):
-    return side_of(j).repo if is_side(j) else cfg.repo
+    return j.get("repo") or side_of(j).former or side_of(j).repo if is_side(j) else cfg.repo
+
+
+def options_config(options):
+    """The configuration a harness runs options as, which its result files are named by: a hash of them in one order."""
+    pairs = ",".join(sorted(p.strip() for p in split_options(options)))
+    return "custom-" + hashlib.sha1(pairs.encode()).hexdigest()[:8]
+
+
+def renamed_of(side, jobs):
+    """`side.renamed`, with each of `jobs` that has solver options as a variant of the configuration of their preset."""
+    out = dict(side.renamed)
+    for j in jobs:
+        if side.presets and j.get("options"):
+            preset = dict(p.split("=", 1) for p in split_options(j["options"]) or []).get("preset", next(iter(side.presets)))
+            out[options_config(j["options"])] = side.presets.get(preset, next(iter(side.presets.values()))) + "_" + options_config(j["options"])[7:]
+    return out
 
 
 def side_base(cfg, side):
@@ -257,7 +278,19 @@ def settings_problem(cfg, settings):
     h = settings["harness"]
     if h and (not re.fullmatch(r"[A-Za-z0-9._/-]{1,100}", h) or ".." in h or h.startswith("-")):
         return "The harness is not a branch name."
-    o = settings["options"]
+    problem = options_problem(settings["options"])
+    if problem:
+        return problem
+    configs = None if h else harness_configs(cfg)
+    if configs and settings["config"] not in configs:
+        return f"There is no configuration {settings['config']}."
+    # option names are checked by the harness when a node starts, against the MadNLP it runs: a
+    # list kept here would lag behind every new option
+    return None
+
+
+def options_problem(o):
+    """What is wrong with the text of a job's solver options, or None."""
     if o:
         # a value can construct a type of MadNLP, RuizScaler() or QualityFunctionUpdate{Float64}(sigma_max=2):
         # its commas, inside the parentheses, do not separate options
@@ -269,11 +302,6 @@ def settings_problem(cfg, settings):
         names = [pair.split("=", 1)[0] for pair in pairs]
         if any("=" not in pair or not pair.split("=", 1)[1] for pair in pairs) or len(set(names)) != len(names):
             return "Options are name=value pairs, each name once."
-    configs = None if h else harness_configs(cfg)
-    if configs and settings["config"] not in configs:
-        return f"There is no configuration {settings['config']}."
-    # option names are checked by the harness when a node starts, against the MadNLP it runs: a
-    # list kept here would lag behind every new option
     return None
 
 
@@ -368,7 +396,7 @@ class Queue:
             job = {"id": self.data["next"], "kind": kind, "pr": pr, "ref": ref, "sha": sha, "title": title, "by": login,
                    **({"local": True, "changes": changes} if kind == "local" else {}),
                    **({"fork": fork} if kind == "pr" and fork != repo else {}),
-                   **({"project": project} if project != "madnlp" else {}),
+                   **({"project": project} if project != "madnlp" else {}), **({"repo": repo} if project in SIDES and SIDES[project].former else {}),
                    "state": "running", "queued": int(time.time()), "started": int(time.time()), "keep": True,
                    "external": True, "node": "external", "nodes": {}, "token_hash": hashlib.sha256(token.encode()).hexdigest(), **settings}
             self.data["jobs"].append(job)
@@ -1163,7 +1191,7 @@ def receive_results(cfg, archive_path, name, login, repository, state="finished"
                 with tar.extractfile(m) as src, open(dest, "wb") as out:
                     shutil.copyfileobj(src, out)
                 os.chmod(dest, 0o644)
-                if re.fullmatch(r"[A-Za-z0-9_.+-]+/[a-z]+_[A-Za-z0-9_.+-]+\.csv", path):
+                if re.fullmatch(rf"[A-Za-z0-9_.+-]+/{solverpages.SET_NAME}_[A-Za-z0-9_.+-]+\.csv", path):
                     results.add(path)
         good = [r for r in results if os.path.exists(os.path.join(work, r + ".meta.toml"))
                 and open(os.path.join(work, r)).readline().startswith("case,status")]
@@ -1199,7 +1227,7 @@ def receive_results(cfg, archive_path, name, login, repository, state="finished"
             shutil.rmtree(work, ignore_errors=True)
 
 
-RESULT_FILE = re.compile(r"([A-Za-z0-9_.+-]+)/([a-z]+)_([A-Za-z0-9_.+-]+)\.csv")
+RESULT_FILE = re.compile(rf"([A-Za-z0-9_.+-]+)/({solverpages.SET_NAME})_([A-Za-z0-9_.+-]+)\.csv")
 
 
 def merge_rows(path, lines):
@@ -1605,7 +1633,7 @@ def usual_suspects(cfg, device, top=0.25):
                 continue
             rows = {}
             for f in _glob.glob(os.path.join(folder_, "*", "*_*.csv")):
-                m = re.fullmatch(r"([a-z]+)_(.+)\.csv", os.path.basename(f))
+                m = re.fullmatch(rf"({solverpages.SET_NAME})_(.+)\.csv", os.path.basename(f))
                 if not m or m[2] == "ipopt":
                     continue
                 try:
@@ -2101,7 +2129,7 @@ def side_jobs(cfg, q, side):
         except (OSError, ValueError):
             continue
         files = {(d, m[2]): os.path.join(root, d, f) for d in sorted(os.listdir(root)) if os.path.isdir(os.path.join(root, d)) and d not in ("nodes", "logs")
-                 for f in sorted(os.listdir(os.path.join(root, d))) for m in [re.fullmatch(r"([a-z]+)_([A-Za-z0-9_.+-]+)\.csv", f)] if m}
+                 for f in sorted(os.listdir(os.path.join(root, d))) for m in [re.fullmatch(rf"({solverpages.SET_NAME})_([A-Za-z0-9_.+-]+)\.csv", f)] if m}
         devices = set()
         for path in {os.path.dirname(p): p for p in files.values()}.values():       # one of each machine's
             try:
@@ -2112,9 +2140,10 @@ def side_jobs(cfg, q, side):
         # the solver's own configurations first, then the reference solvers
         config = sorted({c for _, c in files}, key=lambda c: (c in CONFIG_LABELS, c != "default", c))
         out[jid] = {"id": jid, "folder": n, "kind": "commit", "pr": None, "ref": doc.get("commit"), "sha": doc.get("commit") or "", "project": side.key,
+                    **({"repo": doc["repository"]} if side.former and doc.get("repository") in (side.repo, side.former) else {}),
                     "title": re.sub(r"^Job \d+: ", "", str(doc.get("title") or "")), "by": str(doc.get("by") or ""), "state": "finished", "queued": at, "started": at,
                     "ended": at, "external": True, "nodes": {}, "devices": ",".join(sorted(devices)) or "cpu", "config": ",".join(config) or "default", "gone": True,
-                    "sets": ",".join(sorted({os.path.basename(p).split("_")[0] for p in files.values()})) or side.sets,
+                    "sets": ",".join(sorted({re.match(solverpages.SET_NAME, os.path.basename(p))[0] for p in files.values()})) or side.sets,
                     **({"local": True} if doc.get("local") else {}), **({"fork": doc["fork"]} if doc.get("fork") else {})}
     return out
 
@@ -2461,7 +2490,7 @@ def read_stream(data):
             if m.isdir() or not path:
                 continue
             if (not m.isreg() or len(out) >= 200 or ".." in path.split("/")
-                    or not (path == "job.log" or re.fullmatch(r"[A-Za-z0-9_.+-]{1,100}/logs/[a-z]+/[A-Za-z0-9_.+-]{1,100}\.txt", path))):
+                    or not (path == "job.log" or re.fullmatch(r"[A-Za-z0-9_.+-]{1,100}/logs/[a-z_]+/[A-Za-z0-9_.+-]{1,100}\.txt", path))):
                 return None
             out[path] = tar.extractfile(m).read()[-16384:].decode(errors="replace")
     return out
@@ -2531,7 +2560,7 @@ def workers_page(cfg, login, name, q=None, view=None):
                 node_cell = (f'<a href="?node={e(nid)}">{e(node)}</a>' if nid else e(node))
                 inst = w[3]
                 inst_cell = (f'<a href="?log={e(urllib.parse.quote(machine + "|" + inst))}{"&node=" + e(nid) if nid else ""}">{e(inst)}</a>'
-                             if re.fullmatch(r"[a-z]+/[A-Za-z0-9_.+-]+", inst) else e(inst))
+                             if re.fullmatch(r"[a-z_]+/[A-Za-z0-9_.+-]+", inst) else e(inst))
                 cells = [e(w[1]), e(w[2]), inst_cell, e(w[4]), e(w[5])]
                 rows.append("<tr>" + (f'<td class="l">{node_cell}</td>' if nodes else "")
                             + "".join(f'<td{" class=l" if i in (1, 2) else ""}>{x}</td>' for i, x in enumerate(cells)) + "</tr>")
@@ -2554,7 +2583,7 @@ def workers_page(cfg, login, name, q=None, view=None):
     if want_log:
         # a solver log: <machine>/logs/<set>/<case>__<config>.txt, as the node sends it
         mach, _, inst = want_log.partition("|")
-        if re.fullmatch(r"[A-Za-z0-9_.+-]+", mach) and re.fullmatch(r"[a-z]+/[A-Za-z0-9_.+-]+", inst):
+        if re.fullmatch(r"[A-Za-z0-9_.+-]+", mach) and re.fullmatch(r"[a-z_]+/[A-Za-z0-9_.+-]+", inst):
             set_name, case = inst.split("/")
             folder_ = os.path.join(root, mach, "logs", set_name)
             try:
@@ -2652,7 +2681,7 @@ def origin_badge(title):
 
 # what the reference solvers among a run's configurations are called in a column (MadIPM's, MadFuse's)
 CONFIG_LABELS = {"highs": "HiGHS", "madnlp": "MadNLP", "condensed": "MadNLP (condensed)",
-                 "madnlp_condensed": "MadNLP (condensed)", "madnlp_shifted": "MadNLP (shifted)"}
+                 "madnlp_condensed": "MadNLP (condensed)", "madnlp_condensed_preset": "MadNLP (condensed)", "madnlp_shifted": "MadNLP (shifted)"}
 
 
 def config_suffix(side, config):
@@ -2666,13 +2695,13 @@ def side_columns(side, runs, root_of, own=False):
     with the configuration where the run has several of its solver; each reference once, the first run's that has it."""
     if side.pages is exa:
         return exa.Columns([(label, j, root_of(j)) for label, j, *_ in runs])
-    cols, seen = [], set()
+    cols, seen, renamed = [], set(), renamed_of(side, [j for _, j, *_ in runs])
     for label, j, *one in runs:
         if one and not one[0] and "," not in (j.get("config") or "default"):
             one = [j.get("config") or "default"]            # a run of a single configuration
         if one and one[0]:
             # a report's column: one configuration, by its label; of several runs, their sets together
-            same = lambda c: side.renamed.get(c, c)
+            same = lambda c: renamed.get(c, c)
             i = next((i for i, c in enumerate(cols) if (c[0], same(c[2])) == (label, same(one[0]))), None)
             if i is None:
                 cols.append((label, (root_of(j),), one[0]))
@@ -2688,14 +2717,14 @@ def side_columns(side, runs, root_of, own=False):
             seen.add(side.renamed.get(config, config))
             name = CONFIG_LABELS.get(config, (side.name if own else label) + (config_suffix(side, config) if several else ""))
             cols.append((name, root_of(j), config))
-    return solverpages.Columns(cols, tuple(side.sets.split(",")), side.apart, side.renamed)
+    return solverpages.Columns(cols, tuple(side.sets.split(",")), side.apart, renamed)
 
 
 def side_commit(side, j):
     sha = j.get("sha") or ""
     if not sha:
         return ""
-    return f'<code class="m">{html.escape(sha[:8])}</code>' if j.get("local") else f'<a class="m" href="https://github.com/{side.repo}/commit/{html.escape(sha)}">{html.escape(sha[:8])}</a>'
+    return f'<code class="m">{html.escape(sha[:8])}</code>' if j.get("local") else f'<a class="m" href="https://github.com/{j.get("repo") or side.former or side.repo}/commit/{html.escape(sha)}">{html.escape(sha[:8])}</a>'
 
 
 def side_shell(cfg, login, side, title, crumb, line, menu, content, live):
@@ -3049,7 +3078,7 @@ def handler(cfg, q):
                     return reply(400, {"error": "The body is not JSON."})
                 node, device, set_name, case = (str(data.get(k, "")) for k in ("node", "device", "set", "case"))
                 configs = [str(c) for c in data.get("configs", []) if isinstance(c, str)]
-                if not (re.fullmatch(r"[A-Za-z0-9_-]{1,40}", node) and device in DEVICES and re.fullmatch(r"[a-z]+", set_name)
+                if not (re.fullmatch(r"[A-Za-z0-9_-]{1,40}", node) and device in DEVICES and re.fullmatch(solverpages.SET_NAME, set_name)
                         and re.fullmatch(r"[A-Za-z0-9_.+-]{1,100}", case) and all(re.fullmatch(r"[A-Za-z0-9_.+-]{1,100}", c) for c in configs)):
                     return reply(400, {"error": "Give node, device, set, case and configs."})
                 if j["state"] != "running" or j["nodes"].get(node, {}).get("state") == "quarantined":
@@ -3135,10 +3164,16 @@ def handler(cfg, q):
                 if project != "madnlp" and side is None:
                     return reply(400, {"error": "project is one of madnlp, " + ", ".join(SIDES) + "."})
                 if side is not None:
-                    # a package the app renders itself: its configurations, no solver options; its sets are its own
+                    # a package the app renders itself: its configurations, solver options if it takes them; its sets are its own
+                    settings["config"] = str(data.get("config") or side.default_config)
                     configs_ = settings["config"].split(",")
-                    if not all(map(side.takes, configs_)) or settings["options"] or settings["harness"] or data.get("subset"):
-                        return reply(400, {"error": f"A {side.name} job takes devices, sets, instances, note, label and a configuration of "
+                    if settings["options"] and side.presets:
+                        problem = options_problem(settings["options"])
+                        if problem:
+                            return reply(400, {"error": problem})
+                        settings["config"] = options_config(settings["options"])        # runs in place of a configuration with a name
+                    if not all(map(side.takes, configs_)) or settings["options"] and not side.presets or settings["harness"] or data.get("subset"):
+                        return reply(400, {"error": f"A {side.name} job takes devices, sets, instances, note, label{', options' if side.presets else ''} and a configuration of "
                                                     + ", ".join(sorted(side.configs)) + "."})
                     settings["devices"] = settings["devices"] if data.get("devices") else ",".join(d for d in side.devices if d != "amdgpu")        # that one when asked
                     devices = settings["devices"].split(",")
@@ -3164,7 +3199,7 @@ def handler(cfg, q):
                     if len(purpose) > 200:
                         return reply(400, {"error": "A note is up to 200 characters."})
                     sets = str(data.get("sets") or (side.sets if side is not None else "acopf,cops,mittelmann,cutest"))
-                    if not re.fullmatch(r"[a-z]+(,[a-z]+){0,9}", sets):
+                    if not re.fullmatch(rf"{solverpages.SET_NAME}(,{solverpages.SET_NAME}){{0,9}}", sets):
                         return reply(400, {"error": "sets is a comma-separated list of set names."})
                     if side is not None and not set(sets.split(",")) <= side.known:
                         return reply(400, {"error": f"The sets of {side.name} are " + ", ".join(sorted(side.known)) + "."})
@@ -3617,7 +3652,7 @@ def handler(cfg, q):
             if page == "index.html":
                 content = side.pages.summary_page(cols)
             else:
-                m = re.fullmatch(r"([a-z]+)\.html", page)
+                m = re.fullmatch(rf"({solverpages.SET_NAME})\.html", page)
                 if not (m and m[1] in cols.sets):
                     return self.send(404, shell(cfg, login, "Not found", "<p>There is no such page.</p>"))
                 content = side.pages.set_page(cols, m[1])
