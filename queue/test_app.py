@@ -799,7 +799,7 @@ class TestServer(Base):
         self.cfg.uploads = os.path.join(self.dir, "up"); os.makedirs(self.cfg.uploads)
         side = app.SIDES["madfuse"]; H = side.host
         token = self.call_api("POST", "/queue/api/docs/madfuse/token", {}, token="tok-alice")[1]["token"]
-        for part, text in (("", "The docs"), ("/site", "The intro")):
+        for part, text in (("", "The docs"), ("/coverage", "Covered"), ("/site", "The intro")):
             body = self.make_tar({"index.html": text, "a.css": "x{}"})
             code, _, out = self.request("POST", "/queue/api/docs/madfuse" + part, body, {"Authorization": "Bearer " + token, "Content-Length": str(len(body))}); self.assertEqual(code, 201, out)
         self.assertEqual(json.loads(out)["url"], f"https://{H}/")
@@ -815,9 +815,10 @@ class TestServer(Base):
         code, to, *_ = ask(there, s("alice"), "x"); self.assertEqual(code, 303); self.assertTrue(to.startswith(f"https://{H}/_signin?t="))
         code, back, _, headers = ask(to.removeprefix(f"https://{H}")); self.assertEqual((code, back), (303, "/docs/a.css"))
         mine = headers["Set-Cookie"].partition(";")[0]
-        self.assertEqual([ask(p, mine)[2] for p in ("/", "/docs/", "/docs/a.css", "/a.css")], ["The intro", "The docs", "x{}", "x{}"])
+        self.assertEqual([ask(p, mine)[2] for p in ("/", "/docs/", "/docs/a.css", "/a.css", "/coverage/", "/coverage/a.css")], ["The intro", "The docs", "x{}", "x{}", "Covered", "x{}"])
+        self.assertEqual(ask("/coverage", mine)[:2], (303, "/coverage/")); self.assertEqual(ask("/coverage/")[0], 303); self.assertIn(f"script-src https://{H}/coverage/ ", ask("/coverage/", mine)[3]["Content-Security-Policy"])
         self.assertIn(f"script-src https://{H}/docs/ ", ask("/docs/", mine)[3]["Content-Security-Policy"])
-        self.assertEqual(ask("/docs", mine)[:2], (303, "/docs/")); self.assertEqual([ask(p, mine)[0] for p in ("/nothing", "/..%2fdocs-madfuse/index.html", "/coverage/", "/madnlp/")], [404] * 4)
+        self.assertEqual(ask("/docs", mine)[:2], (303, "/docs/")); self.assertEqual([ask(p, mine)[0] for p in ("/nothing", "/..%2fdocs-madfuse/index.html", "/coveragex/", "/madnlp/")], [404] * 4)
         # nothing of the app is on that host, and neither site's session is the other's; a ticket is for its host and use
         self.assertEqual([ask("/queue/api/jobs", mine, method=m)[0] for m in ("GET", "POST", "PATCH", "DELETE")], [404, 405, 405, 405])
         value = mine.partition("=")[2]
@@ -831,7 +832,7 @@ class TestServer(Base):
         self.assertEqual((code, headers["Location"]), (303, "https://x/queue/site?site=madfuse&to=%2Fdocs%2Fa.css"))
         # each part opens by itself
         self.addCleanup(setattr, side, "open", side.open)
-        side.open = ("site",); self.assertEqual((ask("/")[2], ask("/docs/")[0]), ("The intro", 303))
+        side.open = ("site",); self.assertEqual((ask("/")[2], ask("/docs/")[0], ask("/coverage/")[0]), ("The intro", 303, 303))
         side.open = ("docs",); self.assertEqual((ask("/")[0], ask("/docs/")[2]), (303, "The docs"))
 
     def test_a_job_can_allow_more_failures_in_a_row(self):

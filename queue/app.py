@@ -161,8 +161,8 @@ class Side:
     `former`: the repository of its jobs that do not name theirs, from before it moved. `systems`: for a
     package whose jobs take solver options, the values of its option `system` with the configuration each is
     compared as, the first for options without one. `remark`: a sentence under its summaries. `total`: whether they end in a row over all sets.
-    `host`: the name of a site of its own, an introduction at / and the documentation at /docs/; `open`: which of
-    the two (`site`, `docs`) anyone may read, the rest being for those who may read the package."""
+    `host`: the name of a site of its own, an introduction at /, the documentation at /docs/ and the coverage at /coverage/; `open`: which of
+    them (`site`, `docs`, `coverage`) anyone may read, the rest being for those who may read the package."""
 
     def __init__(self, key, name, repo, harness, default, sets, known, prefix, pages, configs, about="", devices=("cpu", "cuda"), private=False, apart=(), renamed={}, former="", default_config="default", systems=None, remark="", host="", open=(), total=False):
         self.total = total
@@ -3217,7 +3217,7 @@ def handler(cfg, q):
             return next((x for x in SIDES.values() if x.host and x.host == host), None)
 
         def site_page(self, side, path, args):
-            """A package's own site: its introduction at / and its documentation at /docs/, nothing else of
+            """A package's own site: its introduction at /, its documentation at /docs/ and its coverage at /coverage/, nothing else of
             the app. Each part is for those who may read the package until it is in `side.open`."""
             if path == "/robots.txt":
                 return self.send(200, "User-agent: *\nDisallow: /\n", kind="text/plain; charset=utf-8")
@@ -3226,16 +3226,16 @@ def handler(cfg, q):
                 if got is None or not SITE_PATH.fullmatch(got[1]):
                     return self.send(400, site_note(side, 'That sign-in has expired. <a href="/">Try again</a>'))
                 return self.redirect(got[1], [("Set-Cookie", f"r={site_ticket(cfg, side, 'session', got[0], seconds=SITE_SESSION)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={SITE_SESSION}")])
-            if path == "/docs":
-                return self.redirect("/docs/")
-            part = "docs" if path.startswith("/docs/") else "site"
+            if path.strip("/") in DOCS_PARTS and not path.endswith("/"):
+                return self.redirect(path + "/")
+            part = next((x for x in DOCS_PARTS if path.startswith(f"/{x}/")), "site")
             if part not in side.open:
                 who = site_ticket_of(cfg, side, "session", self.cookie("r"))
                 if who is None:
                     return self.redirect(f"{cfg.base}/site?" + urllib.parse.urlencode({"site": side.key, "to": path if SITE_PATH.fullmatch(path) else "/"}))
                 if not q.reads(who[0], side.key):
                     return self.send(403, site_note(side, f"This site is for members of {html.escape(side.repo.split('/')[0])}."))
-            here = "/docs/" if part == "docs" else "/"
+            here = "/" if part == "site" else f"/{part}/"
             return self.docs_file(side, part, path, path[len(here):], f"https://{side.host}{here}", here, lambda text: site_note(side, text))
 
         def docs_page(self, side, part, path, login):
