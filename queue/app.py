@@ -1246,8 +1246,8 @@ def receive_docs(cfg, archive_path, side):
             with tarfile.open(archive_path, "r:gz") as tar:
                 for m in tar:
                     path = m.name.removeprefix("./").strip("/")
-                    if m.isdir() or path in ("", "."):
-                        continue
+                    if m.isdir() or path in ("", ".") or (m.isreg() and os.path.basename(path).startswith(".")):
+                        continue   # and the marker files of generators, .nojekyll
                     if not m.isreg() or not re.fullmatch(r"[A-Za-z0-9_.+@/-]+", path) or ".." in path.split("/") or not path.endswith(DOCS_KINDS):
                         return f"Not allowed in the documentation: {path[:80]}."
                     count, total = count + 1, total + m.size

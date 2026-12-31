@@ -712,7 +712,7 @@ class TestServer(Base):
         def send(body, token):
             code, _, out = self.request("POST", "/queue/api/docs/madfuse", body, {"Authorization": "Bearer " + token, "Content-Length": str(len(body))})
             return code, json.loads(out)
-        site = {"./index.html": "<h1>Firstpage</h1>", "./usage/index.html": "use it", "./js/a.js": "let x", "./old.html": "old"}
+        site = {"./index.html": "<h1>Firstpage</h1>", "./usage/index.html": "use it", "./js/a.js": "let x", "./old.html": "old", "./.nojekyll": ""}
         self.assertEqual(self.get("/madfuse/docs/", "alice")[0], 404)                                  # none yet
         self.assertNotIn('href="docs/"', self.get("/madfuse/", "alice")[1])
         self.assertEqual(send(self.make_tar(site), "")[0], 401)
