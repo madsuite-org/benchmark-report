@@ -706,6 +706,19 @@ class TestServer(Base):
         self.cfg.upload_limit = 10
         self.assertEqual(self.post_upload(self.make_tar(good), "try-3")[0], 413)
 
+    def test_a_job_can_allow_more_failures_in_a_row(self):
+        self.cfg.uploads = os.path.join(self.dir, "up"); os.makedirs(self.cfg.uploads)
+        code, job = self.call_api("POST", "/queue/api/jobs", {"external": True, "master": True, "devices": "cuda"}, token="tok-alice")
+        ask = lambda n: self.call_api("POST", f"/queue/api/jobs/{job['id']}/failures", {"failures": n}, token="tok-alice")
+        self.assertEqual([ask(n)[0] for n in (2, 51, "9", True, None)], [400] * 5)
+        code, out = ask(5); self.assertEqual((code, out["failures"]), (200, 5))
+        self.assertIn("after 5 machine failures", app.job_details(self.cfg, next(x for x in self.q.data["jobs"] if x["id"] == job["id"])))
+        def send(n):
+            body = self.make_tar({"G/acopf_default.csv": "case,status,iters\n" + "".join(f"x{i},-101,0\n" for i in range(n)), "G/acopf_default.csv.meta.toml": 'device = "cuda"\n'})
+            return json.loads(self.request("POST", f"/queue/api/jobs/{job['id']}/files?node=a&state=running&host=h", body,
+                                           {"Authorization": "Bearer " + job["token"], "Content-Length": str(len(body))})[2])["quarantined"]
+        self.assertEqual([send(n) for n in (3, 4, 5)], [False, False, True])
+
     def test_a_bad_node_is_put_aside_and_its_results_rerun(self):
         self.cfg.uploads = os.path.join(self.dir, "up"); os.makedirs(self.cfg.uploads)
         code, job = self.call_api("POST", "/queue/api/jobs", {"external": True, "master": True, "devices": "cuda"}, token="tok-alice")

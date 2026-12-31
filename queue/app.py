@@ -1294,7 +1294,7 @@ def note_failures(cfg, q, j, node, target, r, lines):
             fixed.add(f[0])
     j["requeue"] = sorted(requeued)
     save_provenance(cfg, j, prov)
-    if len(streak.get(node, [])) >= QUARANTINE_AFTER and j["nodes"].get(node, {}).get("state") != "quarantined":
+    if len(streak.get(node, [])) >= j.get("quarantine_after", QUARANTINE_AFTER) and j["nodes"].get(node, {}).get("state") != "quarantined":
         quarantine(cfg, q, j, node)
     if not fixed:
         return
@@ -1315,6 +1315,7 @@ def note_failures(cfg, q, j, node, target, r, lines):
 # A node whose solves fail for a machine reason this many times in a row is put aside (a GPU already
 # full, a broken driver): it is given no more instances and told to leave, and what it sent since its
 # first such failure is handed out again to the others (Vole, Sungho).
+# A job can have a higher number, for a solver known to crash on a family of instances in a row.
 QUARANTINE_AFTER = 3
 
 
@@ -1896,6 +1897,7 @@ def help_page(cfg, login):
             "create a job (what madbench new does; \"project\" names a package other than MadNLP); answers its number and its token"),
            ("GET packages", "the packages benchmarked: repository, harness, sets, configurations, address"),
            ("POST jobs/&lt;id&gt;/cancel, …/note, …/label, …/reopen", "cancel a job; change its note or label; run a failed job again, keeping its results"),
+           ('POST jobs/&lt;id&gt;/failures {"failures": 10}', "how many machine failures in a row put a node of the job aside, 3 unless set"),
            ("POST jobs/&lt;id&gt;/token", "replace a job's token, for one that leaked: answers the new one, and the old one stops working"),
            ('GET reports, POST reports {"title", "runs": [JOB, {"job": JOB, "label": "..."}], "project"}', "list or make reports: the first run is the first column; up to 12. A run of a package other than MadNLP can have several configurations: \"config\" takes one of them as the column; runs of different sets given one label are one column"),
            ("GET, PATCH, DELETE reports/&lt;id&gt;", "read, change (title, runs) or delete a report"),
@@ -2324,6 +2326,7 @@ def job_details(cfg, j):
     sha = j.get("sha") or ""
     fields = [("label", e(j["label"])) if j.get("label") else None,
               ("note", e(j["purpose"])) if j.get("purpose") else None,
+              ("nodes put aside", f'after {int(j["quarantine_after"])} machine failures in a row') if j.get("quarantine_after") else None,
               ("against", ", ".join(f"job {int(i)}" for i in j["against"])) if j.get("against") else None,
               ("runs", what + ((f' at <code>{sha[:8]}</code>' if j.get("local") else f' at <a href="https://github.com/{repo_of(cfg, j)}/commit/{sha}"><code>{sha[:8]}</code></a>') if sha else "")),
               ("device", e(st["devices"].replace("amdgpu", "AMD GPU").replace("cuda", "GPU").replace("cpu", "CPU"))),
@@ -3235,6 +3238,19 @@ def handler(cfg, q):
                 if j.get("external"):
                     write_run_json(cfg, j)
                 return reply(200, public(cfg, j))
+            if len(parts) == 3 and parts[0] == "jobs" and parts[2] == "failures" and method == "POST":
+                # how many machine failures in a row put a node of this job aside
+                j, n = find(parts[1]), data.get("failures")
+                if j is None or not j.get("external"):
+                    return reply(404, {"error": "There is no such job run elsewhere."})
+                if j["by"].lower() != login.lower() and permission != "admin":
+                    return reply(403, {"error": "Only who started the job can change this."})
+                if type(n) is not int or not QUARANTINE_AFTER <= n <= 50:
+                    return reply(400, {"error": f"failures is a number from {QUARANTINE_AFTER} to 50."})
+                with q.changed:
+                    j["quarantine_after"] = n
+                    q.save()
+                return reply(200, public(cfg, j) | {"failures": n})
             if len(parts) == 3 and parts[0] == "jobs" and parts[2] == "token" and method == "POST":
                 # a new token for a job run elsewhere, the old one no longer valid: for one that leaked. Its
                 # nodes still running hold the old one and stop reaching the site

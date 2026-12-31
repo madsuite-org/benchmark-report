@@ -23,6 +23,7 @@
                                                         stops working, for nodes still running too
     madbench rerun JOB INSTANCE... | --node=NODE        hand instances out again (their results thrown away)
     madbench note JOB TEXT / madbench label JOB TEXT    change a job's note or label
+    madbench failures JOB N             put a node aside after N machine failures in a row (3 unless set)
     madbench report PACKAGE TITLE JOB[/CONFIG][:LABEL]...
                                                         make a report of runs, the first one first; CONFIG takes
                                                         one configuration of a run that has several
@@ -463,6 +464,11 @@ def cmd_note(args, field="note"):
     print(f"job {out['id']}: {field} set")
 
 
+def cmd_failures(args):
+    out = call("POST", f"/jobs/{int(args[0])}/failures", {"failures": int(args[1])})
+    print(f"job {out['id']}: a node is put aside after {out['failures']} machine failures in a row")
+
+
 def cmd_report(args):
     if len(args) < 3:
         die("madbench report PACKAGE TITLE JOB[/CONFIG][:LABEL]...")
@@ -500,7 +506,7 @@ def cmd_open(args):
 
 
 COMMANDS = {"packages": cmd_packages, "new": cmd_new, "jobs": cmd_jobs, "status": cmd_status, "up": cmd_up, "down": cmd_down,
-            "cancel": cmd_cancel, "token": cmd_token, "rerun": cmd_rerun, "note": cmd_note, "label": lambda a: cmd_note(a, "label"),
+            "cancel": cmd_cancel, "token": cmd_token, "rerun": cmd_rerun, "note": cmd_note, "failures": cmd_failures, "label": lambda a: cmd_note(a, "label"),
             "report": cmd_report, "open": cmd_open, "config": cmd_config, "upload": cmd_upload}
 
 
