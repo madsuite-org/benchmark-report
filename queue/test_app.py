@@ -857,6 +857,26 @@ class TestServer(Base):
         self.assertEqual([ask(p)[0] for p in ("/docs/v0.9/", "/docs/stable/", "/docs/versions.json")], [303] * 3)      # members alone, as before
         self.assertEqual([go(p)[0] for p in ("/docs/stable/..%2f..%2fdocs-madfuse/index.html", "/docs/v0.9/nothing.html")], [404, 404])
         self.assertEqual((read("/"), read("/coverage/")), ("The intro", "Covered"))
+        # previews of a pull request: the whole site in one archive, for members whatever is open, in no list of versions
+        def preview(method, name, files=None, tok=token):
+            body = self.make_tar(files) if files else b""
+            code, _, out = self.request(method, f"/queue/api/docs/madfuse/preview/{name}", body, {"Authorization": "Bearer " + tok, "Content-Length": str(len(body))}); return code, json.loads(out)
+        new = {"index.html": "New intro", "figures/a.svg": "<svg/>", "docs/index.html": "New docs", "docs/usage.html": "new use"}
+        listed = read("/docs/versions.json")
+        self.assertEqual(preview("POST", "pr-36", new), (201, {"url": f"https://{H}/preview/pr-36/"}))
+        self.assertEqual([read(f"/preview/pr-36/{p}") for p in ("", "docs/", "docs/usage.html", "figures/a.svg")], ["New intro", "New docs", "new use", "<svg/>"])
+        self.assertEqual([go(p) for p in ("/preview/pr-36", "/preview/pr-36/docs")], [(303, "/preview/pr-36/"), (303, "/preview/pr-36/docs/")])
+        self.assertIn(f"script-src https://{H}/preview/pr-36/ ", ask("/preview/pr-36/", mine)[3]["Content-Security-Policy"])
+        self.assertEqual([go(p)[0] for p in ("/preview/", "/preview/pr-37/", "/preview/pr-36/versions.json", "/docs/pr-36/usage.html", "/preview/../docs/dev/", "/preview/pr-36/..%2f..%2fdocs-madfuse/index.html")], [404, 404, 404, 303, 404, 404])
+        self.assertEqual((read("/docs/versions.json"), read("/"), read("/docs/stable/")), (listed, "The intro", "ten"))
+        side.open = ("site", "docs", "coverage"); self.assertEqual((ask("/docs/stable/")[0], ask("/preview/pr-36/")[0]), (200, 303)); side.open = ()
+        self.assertEqual(preview("POST", "pr-36", {"index.html": "Newer"})[0], 201); self.assertEqual((read("/preview/pr-36/"), go("/preview/pr-36/docs/")[0]), ("Newer", 404))      # all of it replaced
+        self.assertEqual([preview("POST", n, new)[0] for n in ("pr-0", "main", "pr-1234567")], [400] * 3); self.assertEqual([preview(m, "pr-36", new, "no")[0] for m in ("POST", "DELETE")], [401, 401])
+        self.assertEqual(self.request("DELETE", "/queue/api/docs/madfuse/v0.9", b"", {"Authorization": "Bearer " + token})[0] // 100, 4); self.assertEqual(read("/docs/v0.9/"), "nine again")
+        self.assertEqual([preview("DELETE", "pr-36")[0] for _ in "12"], [200, 200]); self.assertEqual(go("/preview/pr-36/")[0], 404)
+        preview("POST", "pr-38", new); preview("POST", "pr-39", new); os.utime(app.docs_dir(self.cfg, side, "preview-pr-38"), (1, time.time() - 15 * 86400))
+        self.assertEqual([go(f"/preview/pr-{n}/")[0] for n in (39, 38)], [200, 404]); self.assertFalse(os.path.exists(app.docs_dir(self.cfg, side, "preview-pr-38")))
+        self.assertEqual([n for n in os.listdir(self.cfg.uploads) if n.startswith(".docs-")], [])
 
     def test_a_job_can_allow_more_failures_in_a_row(self):
         self.cfg.uploads = os.path.join(self.dir, "up"); os.makedirs(self.cfg.uploads)

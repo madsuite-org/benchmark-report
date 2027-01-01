@@ -1300,6 +1300,33 @@ def docs_versions(cfg, side):
     return sorted((m[1] for m in found if m), key=lambda v: tuple(map(int, v[1:].split("."))), reverse=True)
 
 
+PREVIEW_DAYS = 14       # a preview nobody sent again is gone after that, where the call that removes it was missed
+
+
+def preview_part(name):
+    """What a preview `pr-N` is stored as, or None for another name."""
+    return f"preview-{name}" if re.fullmatch(r"pr-[1-9]\d{0,5}", name) else None
+
+
+def remove_docs(cfg, side, part):
+    """Take away what was sent as `part`, if there is any."""
+    target, old = docs_dir(cfg, side, part), os.path.join(cfg.uploads, f".docs-{secrets.token_hex(8)}")
+    with DOCS_LOCK:
+        if os.path.isdir(target):
+            os.rename(target, old)
+    shutil.rmtree(old, ignore_errors=True)
+
+
+def drop_old_previews(cfg, side):
+    for n in os.listdir(cfg.uploads) if cfg.uploads and os.path.isdir(cfg.uploads) else ():
+        m = re.fullmatch(rf"(preview-pr-\d+)-{side.key}", n)
+        try:
+            if m and os.stat(os.path.join(cfg.uploads, n)).st_mtime < time.time() - PREVIEW_DAYS * 86400:
+                remove_docs(cfg, side, m[1])
+        except OSError:
+            pass
+
+
 def receive_docs(cfg, archive_path, side, part="docs"):
     """The built documentation of a package, or its coverage report, a .tar.gz with index.html at its top, in place of what was
     there: regular files of the kinds a static site has. An error, or None."""
@@ -1326,6 +1353,7 @@ def receive_docs(cfg, archive_path, side, part="docs"):
         if not os.path.isfile(os.path.join(work, "index.html")):
             return "There is no index.html at the top of the archive."
         os.chmod(work, 0o755)
+        os.utime(work)
         target, old = docs_dir(cfg, side, part), work + ".old"
         with DOCS_LOCK:
             if os.path.isdir(target):
@@ -3226,14 +3254,27 @@ def handler(cfg, q):
 
         def docs_upload(self, side, part, first):
             """POST /queue/api/docs/<package>, or .../coverage or .../site (`Side.host`) for that part, or .../dev (the same as none) or .../v1.2.3 for that version of it (shown as v1.2), the body a .tar.gz of its built documentation, with the
-            token POST /queue/api/docs/<package>/token gave out: what a workflow of its repository holds."""
+            token POST /queue/api/docs/<package>/token gave out: what a workflow of its repository holds.
+            .../preview/pr-N is its whole site for a pull request, the introduction with the documentation in docs/: members read it
+            at /preview/pr-N/, whatever `side.open` says. DELETE takes it away."""
             reply = lambda code, data: self.send(code, json.dumps(data), kind="application/json")
             got = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
             want = q.data.get("docs_tokens", {}).get(side.key, "")
             if not want or not hmac.compare_digest(hashlib.sha256(got.encode()).hexdigest(), want):
                 return reply(401, {"error": "That is not the token of this documentation."})
             shown = part
-            if part in ("docs", "dev"):
+            if cfg.uploads:
+                drop_old_previews(cfg, side)
+            preview = preview_part(part.removeprefix("preview/")) if part.startswith("preview/") and side.host else None
+            if self.command == "DELETE":
+                if not preview:
+                    return reply(400, {"error": "Only a preview, preview/pr-N, can be taken away."})
+                if cfg.uploads:
+                    remove_docs(cfg, side, preview)
+                return reply(200, {"removed": part})
+            if preview:
+                part = preview
+            elif part in ("docs", "dev"):
                 part, shown = "docs", "docs/dev" if side.host else "docs"
             elif part not in (*DOCS_PARTS, "site"):
                 m = re.fullmatch(r"(v\d+\.\d+)(?:\.\d+)?", part)
@@ -3277,13 +3318,23 @@ def handler(cfg, q):
                 return self.redirect(got[1], [("Set-Cookie", f"r={site_ticket(cfg, side, 'session', got[0], seconds=SITE_SESSION)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={SITE_SESSION}")])
             if path.strip("/") in DOCS_PARTS and not path.endswith("/"):
                 return self.redirect(path + "/")
-            part = next((x for x in DOCS_PARTS if path.startswith(f"/{x}/")), "site")
+            part = next((x for x in (*DOCS_PARTS, "preview") if path.startswith(f"/{x}/")), "site")
             if part not in side.open:
                 who = site_ticket_of(cfg, side, "session", self.cookie("r"))
                 if who is None:
                     return self.redirect(f"{cfg.base}/site?" + urllib.parse.urlencode({"site": side.key, "to": path if SITE_PATH.fullmatch(path) else "/"}))
                 if not q.reads(who[0], side.key):
                     return self.send(403, site_note(side, f"This site is for members of {html.escape(side.repo.split('/')[0])}."))
+            if part == "preview":
+                # nothing leads here but the link the pull request has
+                name, slash, rest = path[len("/preview/"):].partition("/")
+                if not slash and preview_part(name):
+                    return self.redirect(path + "/")
+                drop_old_previews(cfg, side)
+                here = f"/preview/{name}/"
+                if not preview_part(name) or rest == "versions.json" or not os.path.isdir(docs_dir(cfg, side, preview_part(name))):
+                    return self.send(404, site_note(side, "There is no such preview. It is taken away when its pull request closes."))
+                return self.docs_file(side, preview_part(name), path, rest, f"https://{side.host}{here}", here, lambda text: site_note(side, text))
             here = "/" if part == "site" else f"/{part}/"
             if part == "docs":
                 # /docs/dev/, /docs/v1.2/ and /docs/stable/, the newest of those; an address without a version leads to
@@ -4052,6 +4103,9 @@ def handler(cfg, q):
         def do_DELETE(self):
             if self.site_of():
                 return self.send(405, "Method not allowed", kind="text/plain; charset=utf-8")
+            m = re.fullmatch(r"/queue/api/docs/([a-z0-9]+)/(preview/[a-z0-9-]{1,20})", self.path.partition("?")[0])
+            if m and m[1] in SIDES:
+                return self.docs_upload(SIDES[m[1]], m[2], b"")
             if self.path.startswith("/queue/api/"):
                 return self.api("DELETE", self.path.partition("?")[0], b"")
             return self.send(405, "Method not allowed", kind="text/plain; charset=utf-8")
@@ -4062,7 +4116,7 @@ def handler(cfg, q):
             body = self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 1 << 20))
             if self.path.startswith("/queue/api/results"):
                 return self.upload(body)
-            m = re.fullmatch(r"/queue/api/docs/([a-z0-9]+)(?:/(coverage|site|dev|v[A-Za-z0-9.+-]{1,40}))?", self.path.partition("?")[0])
+            m = re.fullmatch(r"/queue/api/docs/([a-z0-9]+)(?:/(coverage|site|dev|preview/[a-z0-9-]{1,20}|v[A-Za-z0-9.+-]{1,40}))?", self.path.partition("?")[0])
             if m and m[1] in SIDES:
                 return self.docs_upload(SIDES[m[1]], m[2] or "docs", body)
             m = re.fullmatch(r"/queue/api/jobs/(\d+)/(files|claim|retry|spec|stream)", self.path.partition("?")[0])
