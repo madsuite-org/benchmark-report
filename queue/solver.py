@@ -316,6 +316,27 @@ def summary_table(cols, machine):
 # value of a solved instance's row)`, a time below 1 ms counting as 1 ms and no iteration as one.
 METRICS = (("time", "Wall time", lambda r: max(num(r.get("t_total")), 1e-3)), ("iterations", "Iterations", lambda r: max(num(r.get("iters")), 1.0)))
 COLORS = [f"var(--s{i})" for i in (1, 2, 3, 4, 8, 6, 7, 5)]
+# a solver's color in every profile (Sungho), one that is read on a light page and on a dark one, and its dashes: of its
+# column on the augmented system, on the condensed one, and of further columns of it
+LINES = {"madfuse": ("#2a78d6", ("", "10 4", "5 3", "14 3 5 3")), "madnlp": ("#d4541a", ("2.5 3.5", "10 3 2.5 3", "6 2 2 2", "2 6")), "ipopt": ("#2e8b3d", ("1.5 3 7 3",))}
+
+
+def lines_of(cols, part):
+    """`{column: (color, dash)}` of the curves of columns `part`."""
+    out, taken = {}, {}
+    for k, i in enumerate(part):
+        config = cols.cols[i][2]
+        color, dashes = next((v for name, v in LINES.items() if config.startswith(name)), (COLORS[k % len(COLORS)], ("",)))
+        mine = taken.setdefault(color, [])
+        first = dashes[min("condensed" in config, len(dashes) - 1)]
+        dash = first if first not in mine else next((d for d in dashes[2:] if d not in mine), first)
+        mine.append(dash)
+        out[i] = (color, dash)
+    return out
+
+
+def swatch(color, dash):
+    return f'<svg viewBox="0 0 36 4" aria-hidden="true"><path d="M0 2h36" stroke-width="2.5" style="stroke:{color}"' + (f' stroke-dasharray="{dash}"' if dash else "") + "/></svg>"
 
 
 def profile(rows, value):
@@ -388,26 +409,26 @@ def profile_csv(labels, n, ratios):
     return "\n".join(out) + "\n"
 
 
-def profile_svg(title, labels, colors, n, ratios):
+def profile_svg(title, labels, lines, n, ratios):
     """src/site.jl `profile_svg`, whose script (report.js) reads the values under the pointer from `data-c`."""
     w, h, left, right, top, bottom = 460, 300, 42, 26, 10, 44
     xmax = min(max(math.ceil(math.log2(max([2.0, *(r[-1] for r in ratios if r)]))), 1), 12)
     X = lambda t: left + (w - left - right) * min(math.log2(t), xmax) / xmax
     Y = lambda f: top + (h - top - bottom) * (1 - f)
-    data = {"w": w, "l": left, "r": w - right, "x": xmax, "n": n, "s": [[e(l), c, [round(t, 3) for t in r]] for l, c, r in zip(labels, colors, ratios)]}
+    data = {"w": w, "l": left, "r": w - right, "x": xmax, "n": n, "s": [[e(l), c, [round(t, 3) for t in r]] for l, (c, _), r in zip(labels, lines, ratios)]}
     out = [f'<div class="tip"></div><svg viewBox="0 0 {w} {h}" role="img" aria-label="{e(title)}" data-c="{e(json.dumps(data, separators=(",", ":")))}">']
     for f in (0, 0.25, 0.5, 0.75, 1):
         out.append(f'<line x1="{left}" x2="{w - right}" y1="{Y(f)}" y2="{Y(f)}" class="grid"/><text x="{left - 6}" y="{Y(f) + 5}" text-anchor="end">{round(100 * f)}%</text>')
     for k in range(0, xmax + 1, math.ceil(xmax / 5)):
         out.append(f'<text x="{X(2.0 ** k):.1f}" y="{h - bottom + 18}" text-anchor="middle">{2 ** k}×</text>')
     out.append(f'<text x="{(left + w - right) / 2}" y="{h - 5}" text-anchor="middle">within this factor of the best</text><line class="x" y1="{top}" y2="{h - bottom}" style="display:none"/>')
-    for c, r in zip(colors, ratios):
+    for (c, dash), r in zip(lines, ratios):
         d, y = f"M{X(1)} {Y(0)}", f"{Y(0):.1f}"
         for t, f in profile_steps(r, n):
             x, now = f"{X(t):.1f}", f"{Y(f):.1f}"
             if now != y:         # a step is drawn once it can be seen
                 d, y = d + f"H{x}V{now}", now
-        out.append(f'<path d="{d}H{w - right}" fill="none" style="stroke:{c}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>')
+        out.append(f'<path d="{d}H{w - right}" fill="none" style="stroke:{c}" stroke-width="2" stroke-linejoin="round"' + (f' stroke-dasharray="{dash}"' if dash else "") + "/>")
     return "".join(out) + "</svg>"
 
 
@@ -416,16 +437,16 @@ def profiles_section(cols, machine, sets, where):
     n, found = profiles(cols, machine, sets)
     if not found:
         return ""
-    color = {i: COLORS[k % len(COLORS)] for k, i in enumerate(max((part for _, _, part, *_ in found), key=len))}
+    line = lines_of(cols, max((part for _, _, part, *_ in found), key=len))
     out = [f'<h3 class="h5">Performance profiles</h3><p class="m">Over the {n} instances that every column has a result for. A curve gives the share of them solved within a factor of the best column of the same plot; '
            'an instance that a column did not solve is never within, also when none solved it.'
            + (f" Nonzeros are those of the Jacobian and the Hessian." if any("-large-" in key for key, *_ in found) else "") +
            '</p><div class="wide"><table class="table table-sm curves"><thead><tr><th class="s">curve</th><th class="s">modeling system</th><th class="s">linear solver</th><th class="s">device</th></tr></thead><tbody>'
-           + "".join(f'<tr><td class="s"><span class="key"><i style="background:{c}"></i>{e(solver_)}</span></td>' + "".join(f'<td class="s">{e(x or "–")}</td>' for x in (modeling, linear, device)) + "</tr>"
-                     for i, c in color.items() for modeling, solver_, linear, device in [describe(cols, i, machine)]) + '</tbody></table></div><div class="profiles">']
+           + "".join(f'<tr><td class="s"><span class="key">{swatch(*c)}{e(solver_)}</span></td>' + "".join(f'<td class="s">{e(x or "–")}</td>' for x in (modeling, linear, device)) + "</tr>"
+                     for i, c in line.items() for modeling, solver_, linear, device in [describe(cols, i, machine)]) + '</tbody></table></div><div class="profiles">']
     for key, title, part, ratios, n in found:
         out.append(f'<div class="prof"><p><b>{e(title)}</b> <a class="m" href="profiles/{e(machine)}/{e(where)}/{key}.csv">CSV</a></p>'
-                   + profile_svg(f"{title}: performance profile", [cols.cols[i][0] for i in part], [color[i] for i in part], n, ratios) + "</div>")
+                   + profile_svg(f"{title}: performance profile", [cols.cols[i][0] for i in part], [line[i] for i in part], n, ratios) + "</div>")
     return "".join(out) + "</div>"
 
 

@@ -75,4 +75,4 @@ pre.log{max-height:60vh;overflow:auto;background:var(--card);border:1px solid va
 .reportcols{flex-basis:100%;display:flex;flex-wrap:wrap;gap:.3em;align-items:center}.addcol summary{list-style:none}.addcol summary::-webkit-details-marker{display:none}
 .site .brand img.logo{height:1.5em;vertical-align:-.3em;margin-right:.15em}
 .origin{display:inline-block;padding:0 .45em;border-radius:4px;background:#b45309;color:#fff;font-size:.8em;font-weight:600;text-transform:uppercase;letter-spacing:.03em}
-.curves th,.curves td{text-align:left}
+.curves th,.curves td{text-align:left}.curves .key svg{display:inline-block;width:36px;height:4px;margin:0 8px 3px 0;fill:none}
