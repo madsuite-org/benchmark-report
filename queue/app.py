@@ -155,7 +155,7 @@ class Side:
     """`devices`: what its jobs run on, the first by default. `private`: its repository is, so that the
     landing page, which anyone may read, and the help page give its name alone; its harness, in the repository's
     benchmark/, is run by that repository's runner/publish.sh and not by madbench up. `apart`: groups of
-    configurations never compared with each other. `renamed`: the former names of configurations, with
+    configurations never compared with each other, `kinds` a word for each. `renamed`: the former names of configurations, with
     which the results of older jobs are the same configuration as those of newer ones. A private
     package's configurations have variants (`solver.variant_of`), each in the group of its own, that are not listed here.
     `former`: the repository of its jobs that do not name theirs, from before it moved. `systems`: for a
@@ -164,8 +164,8 @@ class Side:
     `host`: the name of a site of its own, an introduction at /, the documentation at /docs/ and the coverage at /coverage/; `open`: which of
     them (`site`, `docs`, `coverage`) anyone may read, the rest being for those who may read the package."""
 
-    def __init__(self, key, name, repo, harness, default, sets, known, prefix, pages, configs, about="", devices=("cpu", "cuda"), private=False, apart=(), renamed={}, former="", default_config="default", systems=None, remark="", host="", open=(), total=False):
-        self.total = total
+    def __init__(self, key, name, repo, harness, default, sets, known, prefix, pages, configs, about="", devices=("cpu", "cuda"), private=False, apart=(), renamed={}, former="", default_config="default", systems=None, remark="", host="", open=(), total=False, kinds=()):
+        self.total, self.kinds = total, kinds
         self.host, self.open = host, open
         self.devices, self.private, self.apart, self.renamed = devices, private, apart, renamed
         self.former, self.default_config, self.systems, self.remark = former, default_config, systems, remark
@@ -191,7 +191,7 @@ SIDES = {
                              "madnlp_condensed_preset": "madnlp_condensed"},
                     former="madsuite-org/MadFuse.jl", default_config="madfuse_condensed",
                     systems={"condensed": "madfuse_condensed", "augmented": "madfuse_shifted"},
-                    host="madfuse.madsuite.org", total=True,
+                    host="madfuse.madsuite.org", total=True, kinds=("condensed", "shifted"),
                     remark="In the condensed columns, both solvers use the augmented system for a model with long constraint rows."),
 }
 
@@ -2891,7 +2891,7 @@ def side_columns(side, runs, root_of, own=False):
             seen.add(side.renamed.get(config, config))
             name = CONFIG_LABELS.get(config, (side.name if own else label) + (config_suffix(side, config) if several else ""))
             cols.append((name, root_of(j), config))
-    return solverpages.Columns(cols, tuple(side.sets.split(",")), side.apart, renamed, side.total)
+    return solverpages.Columns(cols, tuple(side.sets.split(",")), side.apart, renamed, side.total, side.kinds)
 
 
 def side_commit(side, j):
@@ -3970,6 +3970,9 @@ def handler(cfg, q):
                 return self.send(200, workers_page(cfg, login, parts[0], q, args))
             if j is not None and parts[1] == "data":
                 return self.exa_data(path, login, j, root_of(j), "/".join(parts[2:]))
+            if page.startswith("profiles/") and side.pages is solverpages:
+                table = solverpages.profile_file(cols, page)
+                return self.send(200 if table else 404, table or "Not found", kind="text/csv; charset=utf-8" if table else "text/plain")
             if page == "index.html":
                 content = side.pages.summary_page(cols) + (f'<p class="m">{html.escape(side.remark)}</p>' if side.remark and cols.machines else "")
             else:

@@ -10,6 +10,7 @@ report's, the configurations of its runs."""
 
 import csv
 import html
+import json
 import math
 import os
 import re
@@ -145,10 +146,11 @@ class Columns:
     (Sungho): all are columns of one table, as on MadNLP's pages (Sungho), and each one's ratio is to the first
     column of its own group.
     `renamed`: former names of configurations, `{old: new}`; everything here has the new ones.
-    `total`: a last row of the summary, over all the sets."""
+    `total`: a last row of the summary, over all the sets.
+    `kinds`: a word for each of `apart`."""
 
-    def __init__(self, cols, sets_order=(), apart=(), renamed={}, total=False):
-        self.total = total
+    def __init__(self, cols, sets_order=(), apart=(), renamed={}, total=False, kinds=()):
+        self.total, self.kinds = total, kinds
         same = lambda config: renamed.get(config, config)
         self.cols, self.apart = [(label, root, same(config)) for label, root, config in cols], apart
         self.res = {root: {m: {(s, same(c)): rows for (s, c), rows in files.items()} for m, files in results_of(root).items()} for _, root, _ in cols}
@@ -215,10 +217,117 @@ def summary_table(cols, machine):
     return "".join(out)
 
 
+# What a performance profile compares (Dolan and More), as on MadNLP's pages (src/site.jl): `(key, title,
+# value of a solved instance's row)`, a time below 1 ms counting as 1 ms and no iteration as one.
+METRICS = (("time", "Wall time", lambda r: max(num(r.get("t_total")), 1e-3)), ("iterations", "Iterations", lambda r: max(num(r.get("iters")), 1.0)))
+COLORS = [f"var(--s{i})" for i in (1, 2, 3, 4, 8, 6, 7, 5)]
+
+
+def profile(rows, value):
+    """The performance profile of each column for its results `rows[i]` on the same instances: the sorted
+    ratios to the best of the columns where it solved the instance. An instance it did not solve has no ratio
+    and still counts in the share, also when none did; columns that are equally good are all the best."""
+    out = [[] for _ in rows]
+    for results in zip(*rows):
+        values = [value(r) if solved(r) else math.nan for r in results]
+        best = min((v for v in values if math.isfinite(v)), default=None)
+        for i, v in enumerate(values):
+            if math.isfinite(v):
+                out[i].append(v / best)
+    return [sorted(r) for r in out]
+
+
+def profiles(cols, machine, sets):
+    """The profiles of a machine's results for `sets`: `(number of instances, [(key, title, columns, ratios)])`,
+    over the instances that every column has a result for. Of each group of `apart` by itself, and of all."""
+    here = [i for i in range(len(cols.cols)) if any(cols.rows(machine, s)[i] is not None for s in sets)]
+    rows = {i: [] for i in here}
+    for s in sets:
+        per = cols.rows(machine, s)
+        if all(per[i] is not None for i in here):
+            for k in cols.common(machine, s):
+                for i in here:
+                    rows[i].append(per[i][k])
+    if len(here) < 2 or not rows[here[0]]:
+        return 0, []
+    groups = {}
+    for i in here:
+        groups.setdefault(cols.group(i), []).append(i)
+    shown = [(cols.kinds[g] if 0 <= g < len(cols.kinds) else "other", part) for g, part in sorted(groups.items()) if len(part) > 1] if len(groups) > 1 else []
+    shown.append(("all", here))
+    return len(rows[here[0]]), [(f"{key}-{kind}", title if kind == "all" and len(shown) == 1 else f"{title}, {kind}", part, profile([rows[i] for i in part], value))
+                                for kind, part in shown for key, title, value in METRICS]
+
+
+def profile_steps(ratios, n):
+    """`[(tau, share within tau)]` of a curve, a point where it steps."""
+    return [(t, (k + 1) / n) for k, t in enumerate(ratios) if k + 1 == len(ratios) or ratios[k + 1] != t]
+
+
+def profile_csv(labels, n, ratios):
+    """A profile as a table: a row for each tau at which a curve steps, with the share of each column there."""
+    at = [dict(profile_steps(r, n)) for r in ratios]
+    out, last = [",".join(["tau", *labels])], [0.0] * len(ratios)
+    for t in sorted({1.0}.union(*at)):
+        last = [a.get(t, v) for a, v in zip(at, last)]
+        out.append(",".join([repr(t), *(f"{v:.6f}" for v in last)]))
+    return "\n".join(out) + "\n"
+
+
+def profile_svg(title, labels, colors, n, ratios):
+    """src/site.jl `profile_svg`, whose script (report.js) reads the values under the pointer from `data-c`."""
+    w, h, left, right, top, bottom = 460, 300, 42, 26, 10, 44
+    xmax = min(max(math.ceil(math.log2(max([2.0, *(r[-1] for r in ratios if r)]))), 1), 12)
+    X = lambda t: left + (w - left - right) * min(math.log2(t), xmax) / xmax
+    Y = lambda f: top + (h - top - bottom) * (1 - f)
+    data = {"w": w, "l": left, "r": w - right, "x": xmax, "n": n, "s": [[e(l), c, [round(t, 3) for t in r]] for l, c, r in zip(labels, colors, ratios)]}
+    out = [f'<div class="tip"></div><svg viewBox="0 0 {w} {h}" role="img" aria-label="{e(title)}" data-c="{e(json.dumps(data, separators=(",", ":")))}">']
+    for f in (0, 0.25, 0.5, 0.75, 1):
+        out.append(f'<line x1="{left}" x2="{w - right}" y1="{Y(f)}" y2="{Y(f)}" class="grid"/><text x="{left - 6}" y="{Y(f) + 5}" text-anchor="end">{round(100 * f)}%</text>')
+    for k in range(0, xmax + 1, math.ceil(xmax / 5)):
+        out.append(f'<text x="{X(2.0 ** k):.1f}" y="{h - bottom + 18}" text-anchor="middle">{2 ** k}×</text>')
+    out.append(f'<text x="{(left + w - right) / 2}" y="{h - 5}" text-anchor="middle">within this factor of the best</text><line class="x" y1="{top}" y2="{h - bottom}" style="display:none"/>')
+    for c, r in zip(colors, ratios):
+        d, y = f"M{X(1)} {Y(0)}", f"{Y(0):.1f}"
+        for t, f in profile_steps(r, n):
+            x, now = f"{X(t):.1f}", f"{Y(f):.1f}"
+            if now != y:         # a step is drawn once it can be seen
+                d, y = d + f"H{x}V{now}", now
+        out.append(f'<path d="{d}H{w - right}" fill="none" style="stroke:{c}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>')
+    return "".join(out) + "</svg>"
+
+
+def profiles_section(cols, machine, sets, where):
+    """The profiles of a machine's results for `sets`, each with its table at `profiles/<machine>/<where>/`."""
+    n, found = profiles(cols, machine, sets)
+    if not found:
+        return ""
+    color = {i: COLORS[k % len(COLORS)] for k, i in enumerate(max((part for _, _, part, _ in found), key=len))}
+    out = [f'<h3 class="h5">Performance profiles</h3><p class="m">Over the {n} instances that every column has a result for. A curve gives the share of them solved within a factor of the best column of the same plot; '
+           'an instance that a column did not solve is never within, also when none solved it.</p><p>'
+           + " ".join(f'<span class="key"><i style="background:{c}"></i>{e(cols.cols[i][0])}</span>' for i, c in color.items()) + '</p><div class="profiles">']
+    for key, title, part, ratios in found:
+        out.append(f'<div class="prof"><p><b>{e(title)}</b> <a class="m" href="profiles/{e(machine)}/{e(where)}/{key}.csv">CSV</a></p>'
+                   + profile_svg(f"{title}: performance profile", [cols.cols[i][0] for i in part], [color[i] for i in part], n, ratios) + "</div>")
+    return "".join(out) + "</div>"
+
+
+def profile_file(cols, path):
+    """The table at `profiles/<machine>/<set, or all>/<key>.csv`, or None."""
+    m = re.fullmatch(rf"profiles/({NAME.pattern})/({SET_NAME})/([a-z]+-[a-z]+)\.csv", path)
+    if not m or m[1] not in cols.machines or m[2] != "all" and m[2] not in cols.sets:
+        return None
+    n, found = profiles(cols, m[1], cols.sets if m[2] == "all" else [m[2]])
+    return next((profile_csv([cols.cols[i][0] for i in part], n, ratios) for key, _, part, ratios in found if key == m[3]), None)
+
+
 def summary_page(cols):
     if not cols.machines:
         return '<p class="m">No results yet: the nodes are setting up, or none has started.</p>'
     out = []
+    note = (f'<p class="m">Over the instances every column has a result for: solved, and the shifted geometric mean of the solve '
+            f'time (shift {SHIFT:g} s), a failure counting as the {WALL:g} s limit; × is the mean over the first column\'s'
+            + (" of the same KKT system: condensed columns are compared with condensed ones, shifted with shifted." if len({cols.group(i) for i in range(len(cols.cols))}) > 1 else ".") + "</p>")
     for machine in cols.machines:
         if all(all(p is None for p in cols.rows(machine, s)) for s in cols.sets):
             continue
@@ -226,10 +335,8 @@ def summary_page(cols):
         lines = sorted({machine_line(r, machine) for _, root, _ in cols.cols for r in roots_of(root)} - {""})
         if lines:
             out.append('<p class="m">' + "<br>".join(e(x) for x in lines) + "</p>")
-        out.append(summary_table(cols, machine))
-    out.append(f'<p class="m">Over the instances every column has a result for: solved, and the shifted geometric mean of the solve '
-               f'time (shift {SHIFT:g} s), a failure counting as the {WALL:g} s limit; × is the mean over the first column\'s'
-               + (" of the same KKT system: condensed columns are compared with condensed ones, shifted with shifted." if len({cols.group(i) for i in range(len(cols.cols))}) > 1 else ".") + "</p>")
+        out.append(summary_table(cols, machine) + note + profiles_section(cols, machine, cols.sets, "all"))
+        note = ""
     return "".join(out)
 
 
@@ -266,7 +373,7 @@ def set_page(cols, set_):
     for machine in cols.machines:
         table = set_table(cols, machine, set_)
         if table:
-            out.append(f'<h2>{e(machine.replace("_", " "))}</h2>' + table)
+            out.append(f'<h2>{e(machine.replace("_", " "))}</h2>' + profiles_section(cols, machine, [set_], set_) + table)
     if not out:
         return '<p class="m">No results for this set yet.</p>'
     return ('<p class="m">nv, nc: variables, constraints. st: ok solved, a solved to the acceptable level, t time limit, i iteration limit, '

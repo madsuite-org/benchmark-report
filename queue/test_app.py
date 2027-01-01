@@ -1551,6 +1551,26 @@ class TestServer(Base):
         self.assertIn("<td>all</td><td>3/4</td>", last()); self.assertEqual(re.findall(r'class="g">(\d+)', last()), ["3", "2", "3", "3", "3"])
         self.assertIn('<td class="g">3</td><td>0.32</td><td>1.00</td>', last())       # (11 * 10 * 10)^(1/3) - 10
         self.assertIn("<td>all</td>", self.get(f"/madfuse/report-{both['id']}/", "alice")[1])
+        # performance profiles (Sungho): of each KKT system and of all, over the instances every column has
+        S = app.solverpages; row = lambda st, t, it: {"status": str(st), "t_total": str(t), "iters": str(it)}
+        prof = S.Columns([(f"c{k}", "", c) for k, c in enumerate(("madfuse_condensed", "madnlp_condensed", "madfuse_shifted", "madnlp_shifted"))], (), app.SIDES["madfuse"].apart, kinds=("condensed", "shifted"))
+        prof.sets, prof.machines = ["cops"], ["G"]
+        prof.res = {"": {"G": {("cops", "madfuse_condensed"): {"a": row(1, 1, 10), "b": row(2, 4, 0), "c": row(5, 1, 1), "d": row(6, 1, 1), "extra": row(1, 1, 1)},
+                               ("cops", "madnlp_condensed"): {"a": row(1, 3, 10), "b": row(1, 2, 3), "c": row(1, 9, 5), "d": row(-1, 1, 1)},
+                               ("cops", "madfuse_shifted"): {k: row(1, 1, 1) for k in "abcd"}, ("cops", "madnlp_shifted"): {k: row(1, 1.5, 1) for k in "abcd"}}}}
+        n, found = S.profiles(prof, "G", ["cops"]); got = {k: r for k, _, _, r in found}
+        self.assertEqual((n, list(got)), (4, ["time-condensed", "iterations-condensed", "time-shifted", "iterations-shifted", "time-all", "iterations-all"]))
+        self.assertEqual(got["time-condensed"], [[1, 2], [1, 1, 3]])                 # c by one alone, d by none: still of the 4
+        self.assertEqual(got["iterations-condensed"], [[1, 1], [1, 1, 3]])           # a tie is best for both, no iteration counts as one
+        self.assertEqual(got["time-all"][0], [1, 4])                                 # the best of all four
+        self.assertEqual(S.profile_file(prof, "profiles/G/all/time-condensed.csv"), "tau,c0,c1\n1.0,0.250000,0.500000\n2.0,0.500000,0.500000\n3.0,0.500000,0.750000\n")
+        self.assertEqual([S.profile_file(prof, p) for p in ("profiles/H/all/time-all.csv", "profiles/G/cutest/time-all.csv", "profiles/G/all/time-x.csv", "profiles/../all/time-all.csv")], [None] * 4)
+        one_ = S.Columns([("only", "", "madfuse_condensed")], ()); one_.res, one_.sets = prof.res, ["cops"]; self.assertEqual(S.profiles_section(one_, "G", ["cops"], "all"), "")
+        page = self.get(f"/madfuse/{folder_}/", "alice")[1]; self.assertIn("Performance profiles", page)
+        link = re.search(r'href="(profiles/G/all/time-all\.csv)"', page)[1]
+        self.assertTrue(self.get(f"/madfuse/{folder_}/{link}", "alice")[1].startswith("tau,MadFuse (b condensed),MadFuse (b shifted)\n1.0,"))
+        self.assertEqual(self.get(f"/madfuse/{folder_}/{link}", "olga")[0], 403); self.assertEqual(self.get(f"/madfuse/{folder_}/{link}x", "alice")[0], 404)
+        self.assertIn("profiles/G/mittelmann/time-all.csv", self.get(f"/madfuse/{folder_}/mittelmann.html", "alice")[1])
         # a report made on the dashboard from the runs ticked there: any number of them
         self.assertIn(f'name="run" style="width:auto;margin:0" value="{new["id"]}:madfuse_shifted"', self.get("/madfuse/", "alice")[1])
         def ticked(user, title, *runs):
