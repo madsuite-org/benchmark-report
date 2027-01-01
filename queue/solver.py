@@ -81,10 +81,12 @@ def updated(roots):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(latest or time.time()))
 
 
-def meta(root, machine):
+def meta(root, machine, config=None, former=()):
+    """The metadata of a run's results on a machine: the first file's, or the first of a configuration, by its name or a former one."""
     out = {}
     try:
-        name = next(f for f in sorted(os.listdir(os.path.join(root, machine))) if f.endswith(".csv.meta.toml"))
+        ends = tuple(f"_{c}.csv.meta.toml" for c in (config, *former)) if config else ".csv.meta.toml"
+        name = next(f for f in sorted(os.listdir(os.path.join(root, machine))) if f.endswith(ends) and (not config or re.fullmatch(SET_NAME, f[:-len(next(x for x in ends if f.endswith(x)))])))
         with open(os.path.join(root, machine, name)) as f:
             for line in f:
                 m = re.fullmatch(r'\s*([A-Za-z0-9_]+)\s*=\s*"?(.*?)"?\s*', line.rstrip("\n"))
@@ -103,6 +105,65 @@ def machine_line(root, machine):
     if re.fullmatch(r"[0-9a-f]{8,40}", m.get("instances_commit", "")):
         parts.append(f'instances {m["instances_commit"][:8]}')
     return ", ".join(p for p in parts if p)
+
+
+LINEAR = re.compile(r"running with (?:linear solver )?([A-Za-z][A-Za-z0-9]*)(?: v?([0-9][0-9.]*))?")
+FOUND = {}              # what `logged_linear_solver` has found: a log's first line does not change
+
+
+def logged_linear_solver(root, machine, config):
+    """The linear solver a solver names at the top of its log, with its version: of the first log of the configuration."""
+    key = (root, machine, config)
+    if key in FOUND:
+        return FOUND[key]
+    logs = os.path.join(root, machine, "logs")
+    try:
+        for s in sorted(os.listdir(logs)):
+            with os.scandir(os.path.join(logs, s)) as files:
+                path = next((f.path for f in files if f.name.endswith(f"__{config}.txt") and f.is_file(follow_symlinks=False)), None)
+            if path:
+                with open(path, errors="replace") as f:
+                    m = LINEAR.search(f.read(4000))
+                if m:
+                    FOUND[key] = " ".join(x for x in (m[1].upper() if m[1].lower().startswith("ma") else m[1], (m[2] or "").rstrip(".")) if x)
+                    return FOUND[key]
+    except OSError:
+        pass
+    return ""
+
+
+def describe(cols, i, machine):
+    """What a curve is of (Sungho): `(modeling system, solver, linear solver, device)`, each from the run's records, or ""."""
+    label, root, config = cols.cols[i]
+    machines = list(cols.res[root]) if i in cols.refs else [machine]
+    for r in roots_of(root):
+        for at in machines:
+            m = meta(r, at, config, cols.former.get(config, ()))
+            if not m:
+                continue
+            own = m.get("config", "").startswith("madfuse") or config.startswith("madfuse")
+            instances = m.get("instances_commit", "")[:8]
+            modeling = (f"MadFuse models {instances}" if own and instances else f'ExaModels, compiled (CNLPLib {m["pkg_CNLPLib"]})' if m.get("pkg_CNLPLib") else
+                        f'ExaModels {m["pkg_ExaModels"]}' if m.get("pkg_ExaModels") else "")
+            linear = next((x for c in (config, *cols.former.get(config, ())) for x in [logged_linear_solver(r, at, c)] if x), "")
+            hsl = m.get("hsl_version", "none")
+            if not linear and config == "ipopt":
+                linear = "MA57" if hsl != "none" else "MUMPS"           # as its configuration chooses it
+            if linear.startswith("MA") and hsl != "none":
+                linear += f" (HSL {hsl})"
+            if own:
+                linear = "its own LDLᵀ"
+            threads = m.get("blas_threads", "")
+            device = (re.sub(r"^NVIDIA | Blackwell| Server Edition| Generation", "", m["gpu_name"]) if m.get("gpu_name") else
+                      (f'{threads} thread{"" if threads == "1" else "s"} of ' if threads else "") + re.sub(r"\(R\)|\(TM\)| \d+-Core Processor", "", m["cpu_model"]) if m.get("cpu_model") else "")
+            version = f' {m["ipopt_version"]}' if config == "ipopt" and m.get("ipopt_version") and m["ipopt_version"] not in label else ""
+            return modeling, label + version, linear, device
+    return "", label, "", ""
+
+
+def description(parts):
+    """`describe` as one text: modeling system + solver + linear solver, device."""
+    return ", ".join(x for x in (" + ".join(x for x in parts[:3] if x), parts[3]) if x)
 
 
 def solved(r):
@@ -147,25 +208,56 @@ class Columns:
     column of its own group.
     `renamed`: former names of configurations, `{old: new}`; everything here has the new ones.
     `total`: a last row of the summary, over all the sets.
-    `kinds`: a word for each of `apart`."""
+    `kinds`: a word for each of `apart`. `refs`: configurations of a reference solver that ran on another machine:
+    such a column stands beside the others on each of their machines, belongs to every group and has no ratio, and an
+    instance whose numbers of variables or constraints differ in its run has no result there. `large`: the number of
+    nonzeros above which the instances have a profile of their own."""
 
-    def __init__(self, cols, sets_order=(), apart=(), renamed={}, total=False, kinds=()):
-        self.total, self.kinds = total, kinds
+    def __init__(self, cols, sets_order=(), apart=(), renamed={}, total=False, kinds=(), refs=(), large=0):
+        self.total, self.kinds, self.large = total, kinds, large
         same = lambda config: renamed.get(config, config)
+        self.former = {}
+        for old, new in renamed.items():
+            self.former[new] = (*self.former.get(new, ()), old)
         self.cols, self.apart = [(label, root, same(config)) for label, root, config in cols], apart
         self.res = {root: {m: {(s, same(c)): rows for (s, c), rows in files.items()} for m, files in results_of(root).items()} for _, root, _ in cols}
+        self.refs = [i for i, c in enumerate(self.cols) if c[2] in refs]
+        if len(self.refs) == len(self.cols):
+            self.refs = []                  # by itself it is a run as any other
+        self.beside, self.left_out = {i: self.reference(i) for i in self.refs}, {}
+        for i in self.refs:
+            self.keep_same_instances(i)
         self.machines = []
-        for r in self.res.values():
+        for r in (self.res[root] for i, (_, root, _) in enumerate(self.cols) if i not in self.refs):
             self.machines += [m for m in r if m not in self.machines]
         found = {s for r in self.res.values() for files in r.values() for (s, _) in files}
         self.sets = sorted(found, key=lambda s: (sets_order.index(s) if s in sets_order else 99, s))
+
+    def reference(self, i):
+        """`{set: {case: row}}` of reference column `i`, of whatever machine it ran on."""
+        _, root, config = self.cols[i]
+        return {s: dict(rows) for files in self.res[root].values() for (s, c), rows in files.items() if c == config}
+
+    def keep_same_instances(self, i):
+        """Take the instances out of reference column `i` whose size is not that of the other columns."""
+        sizes = {}
+        for k, (_, root, config) in enumerate(self.cols):
+            for files in self.res[root].values() if k not in self.refs else ():
+                for s in self.beside[i]:
+                    for case, r in (files.get((s, config)) or {}).items():
+                        if num(r.get("nvar")) > 0:          # 0 or none where the model was not built
+                            sizes.setdefault((s, case), (num(r["nvar"]), num(r.get("ncon"))))
+        for s, rows in self.beside[i].items():
+            for case in [c for c, r in rows.items() if (s, c) in sizes and num(r.get("nvar")) > 0 and (num(r["nvar"]), num(r.get("ncon"))) != sizes[s, c]]:
+                del rows[case]
+                self.left_out.setdefault(s, set()).add(case)
 
     def group(self, i):
         """Which of `apart` column `i` is in, or -1."""
         return next((g for g, configs in enumerate(self.apart) if any(variant_of(self.cols[i][2], c) for c in configs)), -1)
 
     def rows(self, machine, set_):
-        return [self.res[root].get(machine, {}).get((set_, config)) for _, root, config in self.cols]
+        return [self.beside[i].get(set_) if i in self.refs else self.res[root].get(machine, {}).get((set_, config)) for i, (_, root, config) in enumerate(self.cols)]
 
     def common(self, machine, set_):
         """The instances every column with results for the set has a row for (strict intersection)."""
@@ -176,21 +268,24 @@ class Columns:
 def summary_table(cols, machine):
     out = []
     here = [i for i, c in enumerate(cols.cols) if any(cols.rows(machine, s)[i] is not None for s in cols.sets)]
-    if not here:
+    if all(i in cols.refs for i in here):
         return ""
     out.append('<div class="wide"><table class="table table-sm summary"><thead><tr><th rowspan="2">set</th>'
                '<th rowspan="2" title="instances every column has a result for, out of all">instances</th>')
-    out.extend(f'<th colspan="3" class="g">{e(cols.cols[i][0])}</th>' for i in here)
-    out.append("</tr><tr>" + '<th class="g">solved</th><th>SGM (s)</th><th>×</th>' * len(here) + "</tr></thead><tbody>")
+    out.extend(f'<th colspan="{2 if i in cols.refs else 3}" class="g">{e(cols.cols[i][0])}</th>' for i in here)
+    out.append("</tr><tr>" + "".join('<th class="g">solved</th><th>SGM (s)</th>' + ("" if i in cols.refs else "<th>×</th>") for i in here) + "</tr></thead><tbody>")
     def cells(rows_of):
         """The cells of each column `i` for its results `rows_of[i]`, None where it has none."""
         first = {}
         for i in here:
             rows = rows_of[i]
             if rows is None:
-                out.append('<td class="g"></td><td></td><td></td>')
+                out.append('<td class="g"></td><td></td>' + ("" if i in cols.refs else "<td></td>"))
                 continue
             g = sgm([score(r) for r in rows])
+            if i in cols.refs:
+                out.append(f'<td class="g">{sum(map(solved, rows))}</td><td>{f"{g:.2f}" if rows else "–"}</td>')
+                continue
             first_ = first.setdefault(cols.group(i), g)
             ratio = g / first_ if first_ and math.isfinite(g) else math.nan
             out.append(f'<td class="g">{sum(map(solved, rows))}</td><td>{g:.2f}</td><td>{ratio:.2f}</td>' if rows else
@@ -237,9 +332,15 @@ def profile(rows, value):
     return [sorted(r) for r in out]
 
 
+def nonzeros(r):
+    """Of the Jacobian and the Hessian."""
+    return sum(x for x in (num(r.get("nnzj")), num(r.get("nnzh"))) if math.isfinite(x))
+
+
 def profiles(cols, machine, sets):
-    """The profiles of a machine's results for `sets`: `(number of instances, [(key, title, columns, ratios)])`,
-    over the instances that every column has a result for. Of each group of `apart` by itself, and of all."""
+    """The profiles of a machine's results for `sets`: `(number of instances, [(key, title, columns, ratios, its number of
+    instances)])`, over the instances that every column has a result for. Of each group of `apart` by itself, with the
+    references, and of all; the time also over the instances with more than `cols.large` nonzeros."""
     here = [i for i in range(len(cols.cols)) if any(cols.rows(machine, s)[i] is not None for s in sets)]
     rows = {i: [] for i in here}
     for s in sets:
@@ -250,13 +351,25 @@ def profiles(cols, machine, sets):
                     rows[i].append(per[i][k])
     if len(here) < 2 or not rows[here[0]]:
         return 0, []
-    groups = {}
+    groups, refs = {}, [i for i in here if i in cols.refs]
+    if len(refs) == len(here):
+        return 0, []
     for i in here:
-        groups.setdefault(cols.group(i), []).append(i)
-    shown = [(cols.kinds[g] if 0 <= g < len(cols.kinds) else "other", part) for g, part in sorted(groups.items()) if len(part) > 1] if len(groups) > 1 else []
+        if i not in refs:
+            groups.setdefault(cols.group(i), []).append(i)
+    shown = [(cols.kinds[g] if 0 <= g < len(cols.kinds) else "other", part + refs) for g, part in sorted(groups.items()) if len(part) > 1] if len(groups) > 1 else []
     shown.append(("all", here))
-    return len(rows[here[0]]), [(f"{key}-{kind}", title if kind == "all" and len(shown) == 1 else f"{title}, {kind}", part, profile([rows[i] for i in part], value))
-                                for kind, part in shown for key, title, value in METRICS]
+    n = len(rows[here[0]])
+    # the size that the others have for it: a reference's model may count entries twice
+    big = [k for k in range(n) if max((nonzeros(rows[i][k]) for i in here if i not in refs), default=0) > cols.large] if cols.large else []
+    out = []
+    for kind, part in shown:
+        name = lambda title: title if kind == "all" and len(shown) == 1 else f"{title}, {kind}"
+        out += [(f"{key}-{kind}", name(title), part, profile([rows[i] for i in part], value), n) for key, title, value in METRICS]
+        if 0 < len(big) < n:
+            key, title, value = METRICS[0]
+            out.append((f"{key}-large-{kind}", f"{name(title)}, the {len(big)} with more than {cols.large:,} nonzeros", part, profile([[rows[i][k] for k in big] for i in part], value), len(big)))
+    return n, out
 
 
 def profile_steps(ratios, n):
@@ -267,7 +380,8 @@ def profile_steps(ratios, n):
 def profile_csv(labels, n, ratios):
     """A profile as a table: a row for each tau at which a curve steps, with the share of each column there."""
     at = [dict(profile_steps(r, n)) for r in ratios]
-    out, last = [",".join(["tau", *labels])], [0.0] * len(ratios)
+    quoted = lambda l: '"' + l.replace('"', '""') + '"' if re.search('[",]', l) else l
+    out, last = [",".join(["tau", *map(quoted, labels)])], [0.0] * len(ratios)
     for t in sorted({1.0}.union(*at)):
         last = [a.get(t, v) for a, v in zip(at, last)]
         out.append(",".join([repr(t), *(f"{v:.6f}" for v in last)]))
@@ -302,11 +416,14 @@ def profiles_section(cols, machine, sets, where):
     n, found = profiles(cols, machine, sets)
     if not found:
         return ""
-    color = {i: COLORS[k % len(COLORS)] for k, i in enumerate(max((part for _, _, part, _ in found), key=len))}
+    color = {i: COLORS[k % len(COLORS)] for k, i in enumerate(max((part for _, _, part, *_ in found), key=len))}
     out = [f'<h3 class="h5">Performance profiles</h3><p class="m">Over the {n} instances that every column has a result for. A curve gives the share of them solved within a factor of the best column of the same plot; '
-           'an instance that a column did not solve is never within, also when none solved it.</p><p>'
-           + " ".join(f'<span class="key"><i style="background:{c}"></i>{e(cols.cols[i][0])}</span>' for i, c in color.items()) + '</p><div class="profiles">']
-    for key, title, part, ratios in found:
+           'an instance that a column did not solve is never within, also when none solved it.'
+           + (f" Nonzeros are those of the Jacobian and the Hessian." if any("-large-" in key for key, *_ in found) else "") +
+           '</p><div class="wide"><table class="table table-sm curves"><thead><tr><th class="s">curve</th><th class="s">modeling system</th><th class="s">linear solver</th><th class="s">device</th></tr></thead><tbody>'
+           + "".join(f'<tr><td class="s"><span class="key"><i style="background:{c}"></i>{e(solver_)}</span></td>' + "".join(f'<td class="s">{e(x or "–")}</td>' for x in (modeling, linear, device)) + "</tr>"
+                     for i, c in color.items() for modeling, solver_, linear, device in [describe(cols, i, machine)]) + '</tbody></table></div><div class="profiles">']
+    for key, title, part, ratios, n in found:
         out.append(f'<div class="prof"><p><b>{e(title)}</b> <a class="m" href="profiles/{e(machine)}/{e(where)}/{key}.csv">CSV</a></p>'
                    + profile_svg(f"{title}: performance profile", [cols.cols[i][0] for i in part], [color[i] for i in part], n, ratios) + "</div>")
     return "".join(out) + "</div>"
@@ -314,11 +431,35 @@ def profiles_section(cols, machine, sets, where):
 
 def profile_file(cols, path):
     """The table at `profiles/<machine>/<set, or all>/<key>.csv`, or None."""
-    m = re.fullmatch(rf"profiles/({NAME.pattern})/({SET_NAME})/([a-z]+-[a-z]+)\.csv", path)
+    m = re.fullmatch(rf"profiles/({NAME.pattern})/({SET_NAME})/([a-z]+(?:-[a-z]+)+)\.csv", path)
     if not m or m[1] not in cols.machines or m[2] != "all" and m[2] not in cols.sets:
         return None
-    n, found = profiles(cols, m[1], cols.sets if m[2] == "all" else [m[2]])
-    return next((profile_csv([cols.cols[i][0] for i in part], n, ratios) for key, _, part, ratios in found if key == m[3]), None)
+    _, found = profiles(cols, m[1], cols.sets if m[2] == "all" else [m[2]])
+    return next((profile_csv([description(describe(cols, i, m[1])) for i in part], k, ratios) for key, _, part, ratios, k in found if key == m[3]), None)
+
+
+def reference_lines(cols, i):
+    """Where a reference column ran, and how: a line for each machine."""
+    out = []
+    for r in roots_of(cols.cols[i][1]):
+        for machine in cols.res[cols.cols[i][1]]:
+            m = meta(r, machine)
+            if m:
+                version, threads = m.get("ipopt_version", ""), m.get("blas_threads", "")
+                out.append(", ".join(x for x in (machine_line(r, machine), version and f"Ipopt {version}", threads and f'{threads} thread{"" if threads == "1" else "s"} a solve') if x))
+    return sorted(set(out))
+
+
+def reference_note(cols):
+    """What to know of the reference columns: no ratio, another machine, and the instances that are not the same."""
+    if not cols.refs:
+        return ""
+    names = " and ".join(cols.cols[i][0] for i in cols.refs)
+    out = f" {e(names)} ran on another machine, named above, and is a reference for every column, without a ratio."
+    if cols.left_out:
+        gone = [f"{case} ({s})" for s in cols.sets for case in sorted(cols.left_out.get(s, ()))]
+        out += f" Left out of every column's figures, for their numbers of variables or constraints differ in its run: {e(', '.join(gone))}."
+    return out
 
 
 def summary_page(cols):
@@ -327,12 +468,14 @@ def summary_page(cols):
     out = []
     note = (f'<p class="m">Over the instances every column has a result for: solved, and the shifted geometric mean of the solve '
             f'time (shift {SHIFT:g} s), a failure counting as the {WALL:g} s limit; × is the mean over the first column\'s'
-            + (" of the same KKT system: condensed columns are compared with condensed ones, shifted with shifted." if len({cols.group(i) for i in range(len(cols.cols))}) > 1 else ".") + "</p>")
+            + (" of the same KKT system: condensed columns are compared with condensed ones, shifted with shifted." if len({cols.group(i) for i in range(len(cols.cols)) if i not in cols.refs}) > 1 else ".")
+            + reference_note(cols) + "</p>")
     for machine in cols.machines:
         if all(all(p is None for p in cols.rows(machine, s)) for s in cols.sets):
             continue
         out.append(f'<h2>{e(machine.replace("_", " "))}</h2>')
-        lines = sorted({machine_line(r, machine) for _, root, _ in cols.cols for r in roots_of(root)} - {""})
+        lines = sorted({machine_line(r, machine) for i, (_, root, _) in enumerate(cols.cols) if i not in cols.refs for r in roots_of(root)} - {""})
+        lines += [f"{cols.cols[i][0]}: {x}" for i in cols.refs for x in reference_lines(cols, i)]
         if lines:
             out.append('<p class="m">' + "<br>".join(e(x) for x in lines) + "</p>")
         out.append(summary_table(cols, machine) + note + profiles_section(cols, machine, cols.sets, "all"))

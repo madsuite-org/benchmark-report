@@ -9,7 +9,7 @@ machine and nothing here polls. Standard library only; the GitHub App's tokens a
     python3 queue/app.py            # configured by the environment, see `Config`
 """
 
-import base64, email.utils, hashlib, hmac, html, http.server, json, mimetypes, os, re, secrets, shlex, shutil, subprocess, tarfile, tempfile, threading, time
+import base64, email.utils, glob, hashlib, hmac, html, http.server, json, mimetypes, os, re, secrets, shlex, shutil, subprocess, tarfile, tempfile, threading, time
 import urllib.error, urllib.parse, urllib.request
 import exa
 import solver as solverpages
@@ -161,11 +161,12 @@ class Side:
     `former`: the repository of its jobs that do not name theirs, from before it moved. `systems`: for a
     package whose jobs take solver options, the values of its option `system` with the configuration each is
     compared as, the first for options without one. `remark`: a sentence under its summaries. `total`: whether they end in a row over all sets.
+    `refs`: configurations of MadNLP's jobs that can be a column of a report (`guest_jobs`); `large`: the nonzeros above which instances have a profile of their own.
     `host`: the name of a site of its own, an introduction at /, the documentation at /docs/ and the coverage at /coverage/; `open`: which of
     them (`site`, `docs`, `coverage`) anyone may read, the rest being for those who may read the package."""
 
-    def __init__(self, key, name, repo, harness, default, sets, known, prefix, pages, configs, about="", devices=("cpu", "cuda"), private=False, apart=(), renamed={}, former="", default_config="default", systems=None, remark="", host="", open=(), total=False, kinds=()):
-        self.total, self.kinds = total, kinds
+    def __init__(self, key, name, repo, harness, default, sets, known, prefix, pages, configs, about="", devices=("cpu", "cuda"), private=False, apart=(), renamed={}, former="", default_config="default", systems=None, remark="", refs=(), large=0, host="", open=(), total=False, kinds=()):
+        self.total, self.kinds, self.refs, self.large = total, kinds, refs, large
         self.host, self.open = host, open
         self.devices, self.private, self.apart, self.renamed = devices, private, apart, renamed
         self.former, self.default_config, self.systems, self.remark = former, default_config, systems, remark
@@ -191,7 +192,7 @@ SIDES = {
                              "madnlp_condensed_preset": "madnlp_condensed"},
                     former="madsuite-org/MadFuse.jl", default_config="madfuse_condensed",
                     systems={"condensed": "madfuse_condensed", "augmented": "madfuse_shifted"},
-                    host="madfuse.madsuite.org", total=True, kinds=("condensed", "shifted"),
+                    host="madfuse.madsuite.org", total=True, kinds=("condensed", "shifted"), refs=("ipopt",), large=1 << 18,
                     remark="In the condensed columns, both solvers use the augmented system for a model with long constraint rows."),
 }
 
@@ -2264,6 +2265,34 @@ def side_jobs(cfg, q, side):
     return out
 
 
+def guest_jobs(cfg, side, only=None):
+    """`{number: job}` of MadNLP's runs that have one of the configurations `side.refs`, those alone: a reference
+    solver's results, to stand beside a package's own in a report. Of the jobs `only`, where given."""
+    out = {}
+    try:
+        names = [n for n in os.listdir(cfg.uploads) if (m := re.fullmatch(r"run-x(\d+)-[a-z0-9-]{1,40}", n)) and (only is None or int(m[1]) in only)] if side.refs else []
+    except (OSError, TypeError):
+        return out
+    for n in names:
+        root, have = os.path.join(cfg.uploads, n), {}
+        for f in glob.glob(os.path.join(glob.escape(root), "*", "*.csv")):
+            m = re.fullmatch(rf"({solverpages.SET_NAME})_([A-Za-z0-9_.+-]+)\.csv", os.path.basename(f))
+            if m and m[2] in side.refs:
+                have.setdefault(m[2], set()).add(m[1])
+        if not have:
+            continue
+        doc = {}
+        try:
+            with open(os.path.join(root, "run.json")) as f:
+                doc = json.load(f)
+        except (OSError, ValueError):
+            pass
+        jid, at = int(re.match(r"run-x(\d+)", n)[1]), int(os.stat(root).st_mtime)
+        out[jid] = {"id": jid, "folder": n, "kind": "commit", "sha": str(doc.get("commit") or ""), "title": re.sub(r"^Job \d+: ", "", str(doc.get("title") or "")), "state": "finished",
+                    "queued": at, "started": at, "ended": at, "external": True, "gone": True, "config": ",".join(sorted(have)), "sets": ",".join(sorted(set().union(*have.values())))}
+    return out
+
+
 def old_run_folder(cfg, job):
     """The run folder `run-x<job>-...` in the uploads root of a job no longer in the queue's list, or None."""
     try:
@@ -2287,6 +2316,7 @@ def side_report_runs(cfg, q, side, given):
     if not isinstance(given, list) or not given:
         return None, "runs is a list of jobs, a number or {\"job\": N, \"config\": \"...\", \"label\": \"...\"} each."
     jobs, out = side_jobs(cfg, q, side), []
+    jobs.update(guest_jobs(cfg, side, {n for g in given for n in [g.get("job") if isinstance(g, dict) else g] if isinstance(n, int) and n not in jobs}))
     same = lambda config: side.renamed.get(config, config)
     sets_of = lambda j: set((j.get("sets") or side.sets).split(","))
     for g in given:
@@ -2406,7 +2436,7 @@ def column_choices(side, jobs):
 def new_report_form(cfg, q, login, side):
     """On a package's dashboard, for those who may: a report of any runs and configurations that are ticked."""
     e = html.escape
-    boxes = "".join(f'<label class="d-block"><input type="checkbox" name="run" style="width:auto;margin:0" value="{e(k)}"> {e(what)}</label>' for k, what in column_choices(side, side_jobs(cfg, q, side).values()))
+    boxes = "".join(f'<label class="d-block"><input type="checkbox" name="run" style="width:auto;margin:0" value="{e(k)}"> {e(what)}</label>' for k, what in column_choices(side, [*side_jobs(cfg, q, side).values(), *guest_jobs(cfg, side).values()]))
     return (f'<details class="newreport mb-3"><summary class="btn btn-sm btn-outline-primary">New report</summary>'
             f'<form method="post" action="{e(cfg.base)}/new-report" class="mt-2"><input type="hidden" name="csrf" value="{sign(cfg, "csrf|" + login)}"><input type="hidden" name="project" value="{e(side.key)}">'
             '<p class="m">Tick the runs to see side by side: each is a column of one table. Runs of one configuration over different sets, as MadNLP\'s, share a column.</p>'
@@ -2420,7 +2450,7 @@ def new_report_form(cfg, q, login, side):
 def ticked_columns(cfg, q, side, ticked):
     """The columns of a report of the runs ticked in `new_report_form`, each named by its run and
     configuration, a reference solver after the package's own; with the job's number where a name is taken."""
-    jobs, out = side_jobs(cfg, q, side), []
+    jobs, out = {**guest_jobs(cfg, side), **side_jobs(cfg, q, side)}, []
     sets_of = lambda j: set((j.get("sets") or side.sets).split(","))
     for v in ticked:
         n, _, config = v.partition(":")
@@ -2469,7 +2499,7 @@ def report_columns(cfg, q, login, name):
     chips = " ".join(f'<form method="post" action="{e(cfg.base)}/report-columns" class="d-inline">{hidden}<input type="hidden" name="remove" value="{e(column_key(c))}">'
                      f'<button class="btn btn-sm btn-outline-secondary" title="Take this column away">{e(c["label"])} ×</button></form>' for c in {c["label"]: c for c in columns}.values())
     have = {column_key(c) for c in columns}
-    jobs = [j for j in q.data["jobs"] if not is_side(j)] if side is None else side_jobs(cfg, q, side).values()
+    jobs = [j for j in q.data["jobs"] if not is_side(j)] if side is None else [*side_jobs(cfg, q, side).values(), *guest_jobs(cfg, side).values()]
     options = "".join(f'<option value="{e(k)}">{e(what)}</option>' for k, what in column_choices(side, jobs) if k not in have)
     add = (f'<details class="d-inline-block addcol"><summary class="btn btn-sm btn-outline-primary">Add column</summary>'
            f'<form method="post" action="{e(cfg.base)}/report-columns" class="d-inline-flex gap-1 mt-1">{hidden}'
@@ -2485,7 +2515,7 @@ def report_details(cfg, q, name):
     r = load_reports(cfg)["reports"].get(name.removeprefix("report-"))
     if not r:
         return ""
-    cols = " · ".join(f'<span class="m">{e(c["label"])}</span> <a href="../{e(c["folder"])}/">job {c["job"]}</a>' for c in r["runs"])
+    cols = " · ".join(f'<span class="m">{e(c["label"])}</span> <a href="{e(cfg.reports.rstrip("/")) if c["folder"].startswith("run-") else ".."}/{e(c["folder"])}/">job {c["job"]}</a>' for c in r["runs"])
     return f'<div>{cols}</div><div class="m">made by {e(r["by"])}, {when(r["created"])}</div>'
 
 
@@ -2854,7 +2884,7 @@ def origin_badge(title):
 
 
 # what the reference solvers among a run's configurations are called in a column (MadIPM's, MadFuse's)
-CONFIG_LABELS = {"highs": "HiGHS", "madnlp": "MadNLP", "condensed": "MadNLP (condensed)",
+CONFIG_LABELS = {"highs": "HiGHS", "ipopt": "Ipopt", "madnlp": "MadNLP", "condensed": "MadNLP (condensed)",
                  "madnlp_condensed": "MadNLP (condensed)", "madnlp_condensed_preset": "MadNLP (condensed)", "madnlp_shifted": "MadNLP (shifted)"}
 
 
@@ -2891,7 +2921,7 @@ def side_columns(side, runs, root_of, own=False):
             seen.add(side.renamed.get(config, config))
             name = CONFIG_LABELS.get(config, (side.name if own else label) + (config_suffix(side, config) if several else ""))
             cols.append((name, root_of(j), config))
-    return solverpages.Columns(cols, tuple(side.sets.split(",")), side.apart, renamed, side.total, side.kinds)
+    return solverpages.Columns(cols, tuple(side.sets.split(",")), side.apart, renamed, side.total, side.kinds, side.refs, side.large)
 
 
 def side_commit(side, j):
@@ -3949,6 +3979,7 @@ def handler(cfg, q):
             rm = re.fullmatch(r"report-(\d{1,6})", parts[0])
             report = load_reports(cfg)["reports"].get(rm[1]) if rm else None
             if report is not None and report.get("project") == side.key:
+                jobs.update(guest_jobs(cfg, side, {c["job"] for c in report["runs"]} - set(jobs)))
                 runs = [(c["label"], jobs.get(c["job"]), c.get("config")) for c in report["runs"]]
                 if any(j is None for _, j, _ in runs):
                     return self.send(404, shell(cfg, login, "Not found", "<p>A run of this report is gone.</p>"))

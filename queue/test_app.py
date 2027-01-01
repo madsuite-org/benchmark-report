@@ -3,7 +3,7 @@
     python3 -m unittest discover -s queue
 """
 
-import hashlib, hmac, http.client, http.server, json, os, re, subprocess, sys, tempfile, threading, time, unittest, urllib.error, urllib.parse
+import hashlib, hmac, http.client, http.server, json, os, shutil, re, subprocess, sys, tempfile, threading, time, unittest, urllib.error, urllib.parse
 from http.server import ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -1466,7 +1466,7 @@ class TestServer(Base):
             self.assertEqual(page.count(f">{name}</th>"), 1, name)
         # all of a page's columns are one table, as MadNLP's (Sungho)
         for path in ("", "cops.html"):
-            tables = self.get(f"/madfuse/{app.folder(j)}/{path}", "alice")[1].split("<table")[1:]
+            tables = self.get(f"/madfuse/{app.folder(j)}/{path}", "alice")[1].replace('<table class="table table-sm curves"', "").split("<table")[1:]
             self.assertEqual([[n for n in ("MadFuse", "MadFuse (tuned)", "MadNLP", "MadNLP (condensed)") if f">{n}</th>" in t] for t in tables],
                              [["MadFuse", "MadFuse (tuned)", "MadNLP", "MadNLP (condensed)"]], path)
         # a column is one configuration of a run, chosen when the report is made or on its page
@@ -1504,7 +1504,7 @@ class TestServer(Base):
         page = self.get(f"/madfuse/report-{both['id']}/", "alice")[1]
         for name in ("all", "all (tuned)", "MadNLP", "MadNLP (condensed)"):
             self.assertEqual(page.count(f">{name}</th>"), 1, name)
-        self.assertEqual([re.findall(r'<tr><td><a href="([a-z]+)\.html">', t) for t in page.split("<table")[1:]], [["cops", "cutest"]])
+        self.assertEqual([re.findall(r'<tr><td><a href="([a-z]+)\.html">', t) for t in page.replace('<table class="table table-sm curves"', "").split("<table")[1:]], [["cops", "cutest"]])
         self.assertEqual(page.count("Take this column away"), 4)
         self.assertIn("HS6", self.get(f"/madfuse/report-{both['id']}/cutest.html", "alice")[1])
         one_, one = one, both
@@ -1519,7 +1519,7 @@ class TestServer(Base):
         body = self.make_tar(files)
         self.assertEqual(self.request("POST", f"/queue/api/jobs/{new['id']}/files?node=n&state=running&host=n2", body,
                                       {"Authorization": "Bearer " + new["token"], "Content-Length": str(len(body))})[0], 200)
-        heads_of = lambda page: [[h for h in re.findall(r">([^<>]+)</th>", t) if h.startswith(("Mad", "x", "ref"))] for t in page.split("<table")[1:]]
+        heads_of = lambda page: [[h for h in re.findall(r">([^<>]+)</th>", t) if h.startswith(("Mad", "x", "ref"))] for t in page.split("<table")[1:] if "curves" not in t[:60]]
         folder_ = app.folder(next(x for x in self.q.data["jobs"] if x["id"] == new["id"]))
         self.assertEqual(heads_of(self.get(f"/madfuse/{folder_}/", "alice")[1]),
                          [["MadFuse (condensed)", "MadFuse (shifted)", "MadFuse (shifted b)", "MadNLP (condensed)", "MadNLP (shifted)"]])
@@ -1533,7 +1533,7 @@ class TestServer(Base):
         code, mixed = report([{"job": other["id"], "config": f"madfuseb_{c}", "label": f"x ({c})"} for c in ("condensed", "shifted")] +
                              [{"job": new["id"], "config": f"madnlp_{c}", "label": f"ref ({c})"} for c in ("condensed", "shifted")])
         self.assertEqual(code, 201, mixed)
-        self.assertEqual([re.findall(r">((?:x|ref) \([^<]+)</th>", t) for t in self.get(f"/madfuse/report-{mixed['id']}/", "alice")[1].split("<table")[1:]],
+        self.assertEqual([re.findall(r">((?:x|ref) \([^<]+)</th>", t) for t in self.get(f"/madfuse/report-{mixed['id']}/", "alice")[1].replace('<table class="table table-sm curves"', "").split("<table")[1:]],
                          [["x (condensed)", "x (shifted)", "ref (condensed)", "ref (shifted)"]])
         # each ratio is to the first column of the same KKT system, never across them (Sungho)
         cols_ = app.solverpages.Columns([(c, "", c) for c in ("madfuseb_condensed", "madfuseb_shifted", "madnlp_condensed", "madnlp_shifted", "other")], (), app.SIDES["madfuse"].apart)
@@ -1558,17 +1558,46 @@ class TestServer(Base):
         prof.res = {"": {"G": {("cops", "madfuse_condensed"): {"a": row(1, 1, 10), "b": row(2, 4, 0), "c": row(5, 1, 1), "d": row(6, 1, 1), "extra": row(1, 1, 1)},
                                ("cops", "madnlp_condensed"): {"a": row(1, 3, 10), "b": row(1, 2, 3), "c": row(1, 9, 5), "d": row(-1, 1, 1)},
                                ("cops", "madfuse_shifted"): {k: row(1, 1, 1) for k in "abcd"}, ("cops", "madnlp_shifted"): {k: row(1, 1.5, 1) for k in "abcd"}}}}
-        n, found = S.profiles(prof, "G", ["cops"]); got = {k: r for k, _, _, r in found}
+        n, found = S.profiles(prof, "G", ["cops"]); got = {k: r for k, _, _, r, _ in found}
         self.assertEqual((n, list(got)), (4, ["time-condensed", "iterations-condensed", "time-shifted", "iterations-shifted", "time-all", "iterations-all"]))
         self.assertEqual(got["time-condensed"], [[1, 2], [1, 1, 3]])                 # c by one alone, d by none: still of the 4
         self.assertEqual(got["iterations-condensed"], [[1, 1], [1, 1, 3]])           # a tie is best for both, no iteration counts as one
         self.assertEqual(got["time-all"][0], [1, 4])                                 # the best of all four
         self.assertEqual(S.profile_file(prof, "profiles/G/all/time-condensed.csv"), "tau,c0,c1\n1.0,0.250000,0.500000\n2.0,0.500000,0.500000\n3.0,0.500000,0.750000\n")
         self.assertEqual([S.profile_file(prof, p) for p in ("profiles/H/all/time-all.csv", "profiles/G/cutest/time-all.csv", "profiles/G/all/time-x.csv", "profiles/../all/time-all.csv")], [None] * 4)
+        # a reference that ran on another machine (Sungho): beside the others on theirs, in every plot, without a ratio, and not on other instances
+        both_ = os.path.join(self.dir, "both"); ours, ipopt = os.path.join(both_, "fuse"), os.path.join(both_, "ip")
+        def results_(root, machine, config, meta, **rows):
+            os.makedirs(os.path.join(root, machine), exist_ok=True)
+            with open(os.path.join(root, machine, f"cops_{config}.csv"), "w") as f:
+                f.write("case,status,iters,nvar,ncon,nnzj,nnzh,t_total\n" + "".join(",".join([k, *map(str, r)]) + "\n" for k, r in rows.items()))
+            open(os.path.join(root, machine, f"cops_{config}.csv.meta.toml"), "w").write("".join(f'{k} = "{v}"\n' for k, v in meta.items()))
+        gpu = {"gpu_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition", "blas_threads": "1", "hsl_version": "none"}
+        results_(ours, "G", "madfuse_shifted", {**gpu, "config": "madfuse_shifted", "instances_commit": "7f8fe85bb8ad"}, a=(1, 5, 2, 1, 3, 3, 1), b=(1, 5, 9, 1, 90, 20, 2), c=(1, 5, 2, 1, 3, 3, 1))
+        results_(ours, "G", "madnlp", {**gpu, "config": "madnlp", "pkg_ExaModels": "0.15.1"}, a=(1, 5, 2, 1, 3, 3, 4), b=(6, 5, 9, 1, 90, 20, 2), c=(1, 5, 2, 1, 3, 3, 1))
+        os.makedirs(os.path.join(ours, "G", "logs", "cops")); open(os.path.join(ours, "G", "logs", "cops", "a__madnlp.txt"), "w").write("This is MadNLP version v0.12.1, running with cuDSS v1.0.0 (scaled)\n")
+        results_(ipopt, "C", "ipopt", {"cpu_model": "AMD EPYC 9575F 64-Core Processor", "blas_threads": "1", "hsl_version": "2025.7.21", "ipopt_version": "3.14.19", "pkg_CNLPLib": "0.4.0", "config": "ipopt"},
+                 a=(1, 5, 2, 1, 4, 4, 0.5), b=(1, 5, 9, 1, 90, 20, 8), c=(1, 5, 3, 1, 3, 3, 1))
+        fuse = app.SIDES["madfuse"]
+        C_ = S.Columns([("F (shifted)", ours, "madfuse_shifted"), ("N (shifted)", ours, "madnlp"), ("Ipopt", ipopt, "ipopt")], (), fuse.apart, fuse.renamed, kinds=fuse.kinds, refs=fuse.refs, large=100)
+        self.assertEqual((C_.machines, C_.common("G", "cops"), C_.left_out), (["G"], ["a", "b"], {"cops": {"c"}}))
+        got = {k: (r, n) for k, _, _, r, n in S.profiles(C_, "G", ["cops"])[1]}
+        self.assertEqual(got, {"time-all": ([[1, 2], [8], [1, 4]], 2), "time-large-all": ([[1], [], [4]], 1), "iterations-all": ([[1, 1], [1], [1, 1]], 2)})
+        self.assertEqual([S.description(S.describe(C_, i, "G")) for i in range(3)], ["MadFuse models 7f8fe85b + F (shifted) + its own LDLᵀ, RTX PRO 6000", "ExaModels 0.15.1 + N (shifted) + cuDSS 1.0.0, RTX PRO 6000",
+                         "ExaModels, compiled (CNLPLib 0.4.0) + Ipopt 3.14.19 + MA57 (HSL 2025.7.21), 1 thread of AMD EPYC 9575F"])
+        self.assertTrue(S.profile_file(C_, "profiles/G/all/time-large-all.csv").startswith('tau,"MadFuse models'))
+        text = S.summary_page(C_); self.assertEqual(text.count("<th>×</th>"), 2); self.assertIn("c (cops)", text); self.assertIn("a reference for every column", text)
+        alone = S.Columns([("Ipopt", ipopt, "ipopt")], (), refs=("ipopt",)); self.assertEqual((alone.machines, alone.refs), (["C"], []))
+        # a report takes it from a job of MadNLP's, which is no run of MadFuse's
+        shutil.copytree(ipopt, os.path.join(self.cfg.uploads, "run-x77-abc")); os.makedirs(os.path.join(self.cfg.uploads, "run-x78-abc"))
+        withref, why = app.add_report(self.cfg, self.q, fuse, "with Ipopt", [{"job": new["id"], "config": "madfuse_shifted", "label": "x"}, {"job": 77, "label": "Ipopt"}], "alice"); self.assertIsNone(why)
+        self.assertIn("Ipopt", self.get(f"/madfuse/report-{withref}/", "alice")[1]); self.assertIn('href="/madnlp/run-x77-abc/">job 77', self.get(f"/madfuse/report-{withref}/", "alice")[1].replace(self.cfg.reports, "/madnlp"))
+        self.assertIsNotNone(app.add_report(self.cfg, self.q, fuse, "no", [{"job": 78}], "alice")[1]); self.assertEqual(self.get("/madfuse/run-x77-abc/", "alice")[0], 404)
+        self.assertIn('value="77"', self.get("/madfuse/", "alice")[1]); self.assertNotIn(77, app.side_jobs(self.cfg, self.q, fuse))
         one_ = S.Columns([("only", "", "madfuse_condensed")], ()); one_.res, one_.sets = prof.res, ["cops"]; self.assertEqual(S.profiles_section(one_, "G", ["cops"], "all"), "")
         page = self.get(f"/madfuse/{folder_}/", "alice")[1]; self.assertIn("Performance profiles", page)
         link = re.search(r'href="(profiles/G/all/time-all\.csv)"', page)[1]
-        self.assertTrue(self.get(f"/madfuse/{folder_}/{link}", "alice")[1].startswith("tau,MadFuse (b condensed),MadFuse (b shifted)\n1.0,"))
+        self.assertTrue(self.get(f"/madfuse/{folder_}/{link}", "alice")[1].startswith("tau,MadFuse (b condensed) + its own LDLᵀ"))
         self.assertEqual(self.get(f"/madfuse/{folder_}/{link}", "olga")[0], 403); self.assertEqual(self.get(f"/madfuse/{folder_}/{link}x", "alice")[0], 404)
         self.assertIn("profiles/G/mittelmann/time-all.csv", self.get(f"/madfuse/{folder_}/mittelmann.html", "alice")[1])
         # a report made on the dashboard from the runs ticked there: any number of them
@@ -1607,7 +1636,7 @@ class TestServer(Base):
         self.assertIn("acopf_api_1", self.get(f"/madfuse/{app.folder(j_)}/acopf_api.html", "alice")[1])
         code, mixed = report([{"job": own["id"], "label": "opts"}, {"job": new["id"], "config": "madnlp_shifted", "label": "ref"}, {"job": new["id"], "config": "madnlp_condensed", "label": "cond"}])
         self.assertEqual(code, 201, mixed)
-        self.assertEqual([re.findall(r">(opts|ref|cond)[^<]*</th>", t) for t in self.get(f"/madfuse/report-{mixed['id']}/", "alice")[1].split("<table")[1:]], [["opts", "ref", "cond"]])
+        self.assertEqual([re.findall(r">(opts|ref|cond)[^<]*</th>", t) for t in self.get(f"/madfuse/report-{mixed['id']}/", "alice")[1].replace('<table class="table table-sm curves"', "").split("<table")[1:]], [["opts", "ref", "cond"]])
         # a run on another card, in a report: under that card's own heading
         code, amd = post({"config": "madfuse_condensed", "sets": "mittelmann", "devices": "amdgpu"}); self.assertEqual(code, 201, amd)
         j_ = next(x for x in self.q.data["jobs"] if x["id"] == amd["id"]); self.assertEqual(j_["devices"], "amdgpu")
