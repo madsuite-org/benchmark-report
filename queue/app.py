@@ -186,7 +186,7 @@ SIDES = {
     "madfuse": Side("madfuse", "MadFuse", "madsuite-org/madfuse", "https://github.com/madsuite-org/madfuse", "main",
                     "acopf,cops,mittelmann,cutest", {"acopf", "cops", "mittelmann", "cutest", "smoke", "quick", "acopf_api", "acopf_sad", "luksan", "batch"}, "fuse", solverpages,
                     {"madfuse_condensed", "madfuse_shifted"},           # MadNLP is a column of a report, from the jobs that ran it
-                    devices=("cuda", "amdgpu"), private=True,
+                    devices=("cuda", "amdgpu", "cpu"), private=True,
                     apart=(("madfuse_condensed", "tuned", "madnlp_condensed"), ("madfuse_shifted", "madnlp_shifted")),
                     renamed={"default": "madfuse_condensed", "shifted": "madfuse_shifted", "condensed": "madnlp_condensed", "madnlp": "madnlp_shifted",
                              "madnlp_condensed_preset": "madnlp_condensed"},
@@ -3551,9 +3551,9 @@ def handler(cfg, q):
                     if not all(map(side.takes, configs_)) or settings["options"] and not side.systems or settings["harness"] or data.get("subset"):
                         return reply(400, {"error": f"A {side.name} job takes devices, sets, instances, note, label{', options' if side.systems else ''} and a configuration of "
                                                     + ", ".join(sorted(side.configs)) + "."})
-                    settings["devices"] = settings["devices"] if data.get("devices") else ",".join(d for d in side.devices if d != "amdgpu")        # that one when asked
+                    settings["devices"] = settings["devices"] if data.get("devices") else ",".join(d for d in side.devices if d != "amdgpu" and not (side.private and d == "cpu"))        # those when asked
                     devices = settings["devices"].split(",")
-                    if not set(devices) <= set(side.devices) or "amdgpu" in devices and len(devices) > 1:
+                    if not set(devices) <= set(side.devices) or ("amdgpu" in devices or side.private) and len(devices) > 1:
                         return reply(400, {"error": f"A {side.name} job runs on {' or '.join(side.devices)}: give \"devices\"."})
                     if not data.get("external"):
                         return reply(400, {"error": f"A {side.name} job runs where you start its nodes: create it with \"external\": true."})

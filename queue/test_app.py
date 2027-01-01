@@ -1458,10 +1458,13 @@ class TestServer(Base):
         refusals marked and not tried again, and nothing but the name where anyone may read."""
         self.cfg.uploads = os.path.join(self.dir, "up"); os.makedirs(self.cfg.uploads)
         post = lambda data: self.call_api("POST", "/queue/api/jobs", {"project": "madfuse", "external": True, "master": True} | data, token="tok-alice")
-        for bad in ({"devices": "cpu"}, {"devices": "cpu,cuda"}, {"devices": "cuda,amdgpu"}, {"config": "highs"}, {"sets": "netlib"}, {"options": "tol"}, {"options": "tol=1,tol=2"}, {"config": "tuned"}):
+        for bad in ({"devices": "cpu,cuda"}, {"devices": "cuda,amdgpu"}, {"config": "highs"}, {"sets": "netlib"}, {"options": "tol"}, {"options": "tol=1,tol=2"}, {"config": "tuned"}):
             self.assertEqual(post(bad)[0], 400, bad)
+        code, host = post({"devices": "cpu", "sets": "mittelmann", "options": "system=augmented,threads=1"}); self.assertEqual(code, 201, host)     # when asked
+        self.assertEqual(next(x for x in self.q.data["jobs"] if x["id"] == host["id"])["devices"], "cpu")
         code, new = post({}); self.assertEqual(code, 201, new)
         first = next(x for x in self.q.data["jobs"] if x["id"] == new["id"])
+        self.assertEqual(first["devices"], "cuda")
         self.assertEqual((first["config"], first["sets"], app.repo_of(self.cfg, first)), ("madfuse_condensed", "acopf,cops,mittelmann,cutest", "madsuite-org/madfuse"))
         # configurations of older jobs, which no new job can have, and the repository they were of
         side = app.SIDES["madfuse"]; was = side.configs; self.addCleanup(setattr, side, "configs", was)
