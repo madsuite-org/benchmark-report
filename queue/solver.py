@@ -504,6 +504,32 @@ def summary_page(cols):
     return "".join(out)
 
 
+BATCH = "batch.csv"     # times of batches: a table of any columns, not rows of instances
+
+
+def batch_section(roots):
+    """The batch times of runs, as the table their program wrote, under each machine's name."""
+    out = []
+    for root in roots:
+        for machine in sorted(os.listdir(root)) if os.path.isdir(root) else ():
+            path = os.path.join(root, machine, BATCH)
+            if not NAME.fullmatch(machine) or not os.path.isfile(path):
+                continue
+            with open(path, newline="", errors="replace") as f:
+                rows = [r[:30] for _, r in zip(range(1000), csv.reader(f)) if r]
+            if len(rows) < 2:
+                continue
+            line = machine_line(root, machine)
+            words = [num(r[k]) != num(r[k]) for k in range(len(rows[0])) for r in rows[1:2] if k < len(r)]
+            left = lambda k: ' style="text-align:left"' if k < len(words) and words[k] else ""
+            out.append(f'<h2>Batches: {e(machine.replace("_", " "))}</h2>' + (f'<p class="m">{e(line)}</p>' if line else "")
+                       + '<div class="scroll"><table class="table table-sm batch"><thead><tr>'
+                       + "".join(f"<th{left(k)}>{e(c[:60].replace('_', ' '))}</th>" for k, c in enumerate(rows[0])) + "</tr></thead><tbody>"
+                       + "".join("<tr>" + "".join(f"<td{left(k)}>{e(c[:200])}</td>" for k, c in enumerate(r)) + "</tr>" for r in rows[1:])
+                       + "</tbody></table></div>")
+    return "".join(out)
+
+
 def set_table(cols, machine, set_):
     per = cols.rows(machine, set_)
     have = [(i, rows) for i, rows in enumerate(per) if rows is not None]

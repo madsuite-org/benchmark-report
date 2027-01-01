@@ -184,7 +184,7 @@ SIDES = {
                    "netlib,mm,miplib", {"netlib", "mm", "miplib", "smoke"}, "ipm", solverpages, {"default", "highs"},
                    "LP and QP interior point solver: solve times, iterations and failures, with HiGHS as the reference"),
     "madfuse": Side("madfuse", "MadFuse", "madsuite-org/madfuse", "https://github.com/madsuite-org/madfuse", "main",
-                    "acopf,cops,mittelmann,cutest", {"acopf", "cops", "mittelmann", "cutest", "smoke", "quick", "acopf_api", "acopf_sad", "luksan"}, "fuse", solverpages,
+                    "acopf,cops,mittelmann,cutest", {"acopf", "cops", "mittelmann", "cutest", "smoke", "quick", "acopf_api", "acopf_sad", "luksan", "batch"}, "fuse", solverpages,
                     {"madfuse_condensed", "madfuse_shifted"},           # MadNLP is a column of a report, from the jobs that ran it
                     devices=("cuda", "amdgpu"), private=True,
                     apart=(("madfuse_condensed", "tuned", "madnlp_condensed"), ("madfuse_shifted", "madnlp_shifted")),
@@ -4056,7 +4056,8 @@ def handler(cfg, q):
                 table = solverpages.profile_file(cols, page)
                 return self.send(200 if table else 404, table or "Not found", kind="text/csv; charset=utf-8" if table else "text/plain")
             if page == "index.html":
-                content = side.pages.summary_page(cols) + (f'<p class="m">{html.escape(side.remark)}</p>' if side.remark and cols.machines else "")
+                batches = solverpages.batch_section(dict.fromkeys(root_of(j_) for _, j_, *_ in (runs if j is None else [(None, j)]))) if side.pages is solverpages else ""
+                content = ("" if batches and not cols.machines else side.pages.summary_page(cols)) + (f'<p class="m">{html.escape(side.remark)}</p>' if side.remark and cols.machines else "") + batches
             else:
                 m = re.fullmatch(rf"({solverpages.SET_NAME})\.html", page)
                 if not (m and m[1] in cols.sets):

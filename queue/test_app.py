@@ -1430,6 +1430,29 @@ class TestServer(Base):
         self.assertEqual(code, 200); self.assertIn(">HiGHS</th>", page)
         self.assertIn("/madipm/", self.request("GET", "/")[2].decode())                # on the landing page
 
+    def test_madfuse_batches(self):
+        """A job of batches: its table of times, whatever the columns, in place of a summary of instances."""
+        self.cfg.uploads = os.path.join(self.dir, "up"); os.makedirs(self.cfg.uploads)
+        code, job = self.call_api("POST", "/queue/api/jobs", {"project": "madfuse", "external": True, "master": True, "sets": "batch", "config": "madfuse_condensed,madfuse_shifted"}, token="tok-alice")
+        self.assertEqual(code, 201, job)
+        j = next(x for x in self.q.data["jobs"] if x["id"] == job["id"]); url = f"/madfuse/{app.folder(j)}/"
+        def send(files, state="running"):
+            body = self.make_tar(files)
+            return self.request("POST", f"/queue/api/jobs/{job['id']}/files?node=n&state={state}&host=n1", body, {"Authorization": "Bearer " + job["token"], "Content-Length": str(len(body))})[0]
+        self.assertEqual(send({"job.log": "x\n"}), 200)
+        self.assertIn("No results yet", self.get(url, "alice")[1])
+        self.assertEqual(send({"GPU_A/batch.csv": "case,instances,ms_per_instance\n<b>118,64,0.5\n1354,1024,9.25\n", "GPU_A/batch.txt": "raw\n",
+                               "GPU_A/batch.csv.meta.toml": 'device = "cuda"\nhost = "n1"\ngpu_name = "GPU A"\ncuda_runtime = "12.9"\n'}, "finished"), 200)
+        code, page = self.get(url, "alice")
+        self.assertEqual(code, 200)
+        for text in ("Batches: GPU A", "GPU A, CUDA 12.9", ">ms per instance</th>", "<td>9.25</td>", "&lt;b&gt;118"):
+            self.assertIn(text, page)
+        self.assertNotIn("No results yet", page); self.assertNotIn("<b>118", page)
+        self.assertEqual(self.get(url + "data/GPU_A/batch.txt", "alice")[0], 200)
+        self.assertNotIn("9.25", self.get(url)[1])                                  # signed out
+        code, made = self.call_api("POST", "/queue/api/reports", {"title": "t", "project": "madfuse", "runs": [{"job": job["id"], "config": "madfuse_condensed", "label": "main"}]}, token="tok-alice")
+        self.assertEqual(code, 201, made); self.assertIn("<td>9.25</td>", self.get(f"/madfuse/report-{made['id']}/", "alice")[1])
+
     def test_madfuse_jobs_and_pages(self):
         """MadFuse's benchmark: on GPUs alone, several configurations of the solver with MadNLP beside them,
         refusals marked and not tried again, and nothing but the name where anyone may read."""
