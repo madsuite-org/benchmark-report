@@ -443,13 +443,13 @@ def profile_svg(title, labels, lines, n, ratios):
     for k in range(0, xmax + 1, math.ceil(xmax / 5)):
         out.append(f'<text x="{X(2.0 ** k):.1f}" y="{h - bottom + 18}" text-anchor="middle">{2 ** k}×</text>')
     out.append(f'<text x="{(left + w - right) / 2}" y="{h - 5}" text-anchor="middle">within this factor of the best</text><line class="x" y1="{top}" y2="{h - bottom}" style="display:none"/>')
-    for (c, dash), r in zip(lines, ratios):
+    for label, (c, dash), r in zip(labels, lines, ratios):
         d, y = f"M{X(1)} {Y(0)}", f"{Y(0):.1f}"
         for t, f in profile_steps(r, n):
             x, now = f"{X(t):.1f}", f"{Y(f):.1f}"
             if now != y:         # a step is drawn once it can be seen
                 d, y = d + f"H{x}V{now}", now
-        out.append(f'<path d="{d}H{w - right}" fill="none" style="stroke:{c}" stroke-width="2" stroke-linejoin="round"' + (f' stroke-dasharray="{dash}"' if dash else "") + "/>")
+        out.append(f'<path d="{d}H{w - right}" fill="none" style="stroke:{c}" stroke-width="2" stroke-linejoin="round"' + (f' stroke-dasharray="{dash}"' if dash else "") + f' data-col="{e(label)}"/>')
     return "".join(out) + "</svg>"
 
 
@@ -460,10 +460,10 @@ def profiles_section(cols, machine, sets, where):
         return ""
     line = lines_of(cols, max((part for _, _, part, *_ in found), key=len))
     out = [f'<h3 class="h5">Performance profiles</h3><p class="m">Over the {n} instances that every column has a result for. A curve gives the share of them solved within a factor of the best column of the same plot; '
-           'an instance that a column did not solve is never within, also when none solved it.'
+           'an instance that a column did not solve is never within, also when none solved it. Click the line beside a name to change its color.'
            + (f" Nonzeros are those of the Jacobian and the Hessian." if any("-large-" in key for key, *_ in found) else "") +
            '</p><div class="wide"><table class="table table-sm curves"><thead><tr><th class="s">curve</th><th class="s">modeling system</th><th class="s">linear solver</th><th class="s">device</th></tr></thead><tbody>'
-           + "".join(f'<tr><td class="s"><span class="key">{swatch(*c)}{e(solver_)}</span></td>' + "".join(f'<td class="s">{e(x or "–")}</td>' for x in (modeling, linear, device)) + "</tr>"
+           + "".join(f'<tr><td class="s"><span class="key" data-col="{e(cols.cols[i][0])}">{swatch(*c)}{e(solver_)}</span></td>' + "".join(f'<td class="s">{e(x or "–")}</td>' for x in (modeling, linear, device)) + "</tr>"
                      for i, c in line.items() for modeling, solver_, linear, device in [describe(cols, i, machine)]) + '</tbody></table></div><div class="profiles">']
     for key, title, part, ratios, n in found:
         out.append(f'<div class="prof"><p><b>{e(title)}</b> <a class="m" href="profiles/{e(machine)}/{e(where)}/{key}.csv">CSV</a></p>'

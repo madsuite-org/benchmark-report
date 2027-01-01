@@ -1483,6 +1483,20 @@ class TestServer(Base):
         self.assertFalse({c for c, _ in app.solverpages.lines_of(many, list(range(6))).values()} & {"var(--s1)", "var(--s2)", "var(--s6)"})     # the blue, orange and green of the solvers
         self.assertTrue(app.SIDES["madfuse"].together); self.assertFalse(app.SIDES["madipm"].together)
 
+    def test_curves_are_named_for_the_readers_colors(self):
+        """Each curve and legend entry carries its column's name, by which report.js keeps the reader's color; a name is escaped."""
+        root = os.path.join(self.dir, "r", "GPU"); os.makedirs(root)
+        for config in ("madfuse_condensed", "madfuse_shifted"):
+            open(os.path.join(root, f"cops_{config}.csv"), "w").write("case,status,iters,nvar,ncon,nnzj,nnzh,obj,primal_feas,t_total\na,1,9,2,1,3,3,1.0,1e-9,2.0\n")
+        run = os.path.dirname(root)
+        cols = app.solverpages.Columns([('"><x>', run, "madfuse_condensed"), ("other", run, "madfuse_shifted")])
+        page = app.solverpages.summary_page(cols)
+        name = 'data-col="&quot;&gt;&lt;x&gt;"'
+        self.assertIn('<span class="key" ' + name, page)
+        self.assertEqual(page.count(name), 1 + page.count("<svg viewBox=\"0 0 460"))       # the legend, and its curve in every plot
+        self.assertNotIn("<x>", page)
+        self.assertEqual({c for c, _ in app.solverpages.lines_of(cols, [0, 1]).values()}, {"#2a78d6"})       # the default stays one color a solver
+
     def test_madfuse_jobs_and_pages(self):
         """MadFuse's benchmark: on GPUs alone, several configurations of the solver with MadNLP beside them,
         refusals marked and not tried again, and nothing but the name where anyone may read."""

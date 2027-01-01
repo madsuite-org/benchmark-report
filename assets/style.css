@@ -76,3 +76,6 @@ pre.log{max-height:60vh;overflow:auto;background:var(--card);border:1px solid va
 .site .brand img.logo{height:1.5em;vertical-align:-.3em;margin-right:.15em}
 .origin{display:inline-block;padding:0 .45em;border-radius:4px;background:#b45309;color:#fff;font-size:.8em;font-weight:600;text-transform:uppercase;letter-spacing:.03em}
 .curves th,.curves td{text-align:left}.curves .key svg{display:inline-block;width:36px;height:4px;margin:0 8px 3px 0;fill:none}
+.swatch{position:relative;display:inline-block}.swatch:focus-within{outline:2px solid var(--link);outline-offset:1px}
+.swatch input{position:absolute;inset:0;width:100%;height:100%;max-width:none;margin:0;padding:0;border:0;opacity:0;cursor:pointer}
+.resetcolors{margin-left:.8em;padding:0 8px;font:inherit;font-size:13px;color:var(--ink);background:var(--card);border:1px solid var(--line2);border-radius:4px}

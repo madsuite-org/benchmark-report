@@ -4,7 +4,9 @@ const d=JSON.parse(s.dataset.c);
 s.addEventListener('pointermove',e=>{const r=s.getBoundingClientRect(),x=(e.clientX-r.left)*d.w/r.width;
 if(x<d.l||x>d.r){t.style.display='none';l.style.display='none';return}
 const tau=Math.pow(2,(x-d.l)/(d.r-d.l)*d.x);
-t.innerHTML='within '+tau.toFixed(2)+'× of the best<br>'+d.s.map(c=>'<i style="background:'+c[1]+'"></i>'+c[0]+': '+(100*c[2].filter(v=>v<=tau).length/d.n).toFixed(1)+'%').join('<br>');
+// the curves are in the order of the series, and one may have a color of the reader's
+const paths=s.querySelectorAll('path');
+t.innerHTML='within '+tau.toFixed(2)+'× of the best<br>'+d.s.map((c,k)=>'<i style="background:'+(paths[k]?.style.stroke||c[1])+'"></i>'+c[0]+': '+(100*c[2].filter(v=>v<=tau).length/d.n).toFixed(1)+'%').join('<br>');
 t.style.display='block';t.style.left=Math.max(0,Math.min(e.clientX-r.left+12,r.width-200))+'px';t.style.top='8px';
 l.setAttribute('x1',x);l.setAttribute('x2',x);l.style.display='block'});
 s.addEventListener('pointerleave',()=>{t.style.display='none';l.style.display='none'})});
@@ -61,7 +63,7 @@ const REFRESH=15000;let seen,touched=0,pressed=false;
 for(const k of ['scroll','wheel','touchmove'])addEventListener(k,()=>touched=Date.now(),{capture:true,passive:true});
 addEventListener('pointerdown',()=>{pressed=true;touched=Date.now()},{capture:true,passive:true});
 for(const k of ['pointerup','pointercancel','touchend'])addEventListener(k,()=>{pressed=false;touched=Date.now()},{capture:true,passive:true});
-const busy=()=>pressed||Date.now()-touched<2500||document.activeElement?.matches?.('#live form input:not([type=hidden]),#live select,#live textarea');
+const busy=()=>pressed||Date.now()-touched<2500||document.activeElement?.matches?.('#live form input:not([type=hidden]),#live select,#live textarea,#live .swatch input');
 // what an element is, to find the one it was in the page before: a row by its first cell
 const kind=x=>x.nodeName+(x.nodeType!==1?'':'#'+x.id+'|'+(x.nodeName==='TR'?x.cells[0]?.textContent:x.nodeName==='DIV'?x.classList[0]||'':/^H\d$/.test(x.nodeName)?x.textContent:''));
 // make the shown node `a` what the new page's `b` is
@@ -91,7 +93,8 @@ const bar=document.querySelector('.bar')?.getBoundingClientRect().bottom||0,mark
 if(scrollY>0)for(let x=document.elementFromPoint(innerWidth/2,Math.max(bar,0)+12);x&&live.contains(x)&&x!==live&&x.nodeName!=='MAIN';x=x.parentNode)marks.push([x,x.getBoundingClientRect().top]);
 // a log followed at its end keeps following it
 const followed=[...document.querySelectorAll('#live pre.log')].filter(x=>x.scrollHeight-x.scrollTop-x.clientHeight<4);
-sync(live,fresh);bind();bindRuns();markTab();localTimes();
+// the new page is compared with the shown one as it was sent, without the color controls
+undress();sync(live,fresh);bind();bindRuns();markTab();localTimes();dress();
 document.querySelectorAll('.casepages').forEach(x=>{if(!x.previousElementSibling?.querySelector('table.cases'))x.remove()});
 followed.forEach(x=>x.scrollTop=x.scrollHeight);
 const mark=marks.find(m=>m[0].isConnected);if(mark){const dy=mark[0].getBoundingClientRect().top-mark[1];if(Math.abs(dy)>=1)scrollBy({top:dy,behavior:'instant'})}
@@ -115,3 +118,36 @@ if(navigator.clipboard?.writeText)navigator.clipboard.writeText(url).then(done,(
 function localTime(d){const p=n=>String(n).padStart(2,'0');return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes())}
 function localTimes(){document.querySelectorAll('time.lt').forEach(t=>{const d=new Date(t.getAttribute('datetime'));if(!isNaN(d)){t.textContent=localTime(d);t.title=t.getAttribute('datetime')}})}
 localTimes();
+
+// The reader's own colors of the curves, by the column's name, so that they hold on every page, as the
+// theme does. A name comes from an uploaded file: it is only compared and set as an attribute, never made
+// into HTML or a style; a color is taken only as #rrggbb.
+function colors(){try{return new Map(Object.entries(JSON.parse(localStorage.getItem('colors'))||{}).filter(([,c])=>/^#[0-9a-f]{6}$/i.test(c)))}catch{return new Map()}}
+function keepColors(m){localStorage.setItem('colors',JSON.stringify(Object.fromEntries(m)))}
+// what takes the color: a curve's stroke, or the mark of a legend entry, a dashed line or a bar
+function colored(el){if(el.nodeName==='path')return[el,'stroke'];const i=el.querySelector('i');return i?[i,'background']:[el.querySelector('svg path'),'stroke']}
+const plain=new Map();      // the style attribute, as sent, of what has a color of the reader's
+function uncolor(){plain.forEach((style,m)=>m.setAttribute('style',style));plain.clear()}
+function recolor(){uncolor();const chosen=colors();let any=false;
+document.querySelectorAll('[data-col]').forEach(el=>{const c=chosen.get(el.dataset.col);if(!c)return;const[m,p]=colored(el);plain.set(m,m.getAttribute('style'));m.style[p]=c;any=true});
+// a way back, in the bar, only on a page where a color is not the default
+let b=document.querySelector('.resetcolors');const bar=document.querySelector('.bar .line');
+if(!any){b?.remove();return}
+if(b||!bar)return;b=document.createElement('button');b.type='button';b.className='resetcolors';b.textContent='Reset colors';
+b.addEventListener('click',()=>{localStorage.removeItem('colors');recolor()});bar.append(b)}
+// a color input's value is #rrggbb, and a computed color is rgb(r, g, b)
+const hex=c=>'#'+c.match(/\d+/g).slice(0,3).map(n=>(+n).toString(16).padStart(2,'0')).join('');
+// every legend entry's mark gets a color input over it, unseen, so that the mark looks as it did and is a
+// control that a click or the keyboard opens
+function dress(){document.querySelectorAll('.key[data-col]').forEach(k=>{if(k.querySelector('.swatch'))return;
+const box=document.createElement('span'),i=document.createElement('input'),name=k.dataset.col;box.className='swatch';
+i.type='color';i.title='Change the color';i.setAttribute('aria-label','Color of '+name);
+const now=()=>{const[m,p]=colored(k);i.value=hex(getComputedStyle(m)[p==='stroke'?'stroke':'backgroundColor'])};
+i.addEventListener('pointerdown',now);i.addEventListener('focus',now);
+i.addEventListener('input',()=>{keepColors(colors().set(name,i.value));recolor()});
+box.append(k.firstElementChild,i);k.prepend(box);now()});recolor()}
+function undress(){uncolor();document.querySelector('.resetcolors')?.remove();
+document.querySelectorAll('.swatch').forEach(x=>{x.lastElementChild.remove();x.replaceWith(...x.childNodes)})}
+dress();
+// a choice made in another tab, or before going back to this page
+addEventListener('storage',recolor);addEventListener('pageshow',recolor);
