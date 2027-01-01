@@ -1617,7 +1617,7 @@ class TestServer(Base):
         one_ = S.Columns([("only", "", "madfuse_condensed")], ()); one_.res, one_.sets = prof.res, ["cops"]; self.assertEqual(S.profiles_section(one_, "G", ["cops"], "all"), "")
         page = self.get(f"/madfuse/{folder_}/", "alice")[1]; self.assertIn("Performance profiles", page)
         link = re.search(r'href="(profiles/G/all/time-all\.csv)"', page)[1]
-        self.assertTrue(self.get(f"/madfuse/{folder_}/{link}", "alice")[1].startswith("tau,MadFuse (b condensed) + its own LDLᵀ"))
+        self.assertTrue(self.get(f"/madfuse/{folder_}/{link}", "alice")[1].startswith("tau,MadFuse (b condensed) + its own Cholesky"))
         self.assertEqual(self.get(f"/madfuse/{folder_}/{link}", "olga")[0], 403); self.assertEqual(self.get(f"/madfuse/{folder_}/{link}x", "alice")[0], 404)
         self.assertIn("profiles/G/mittelmann/time-all.csv", self.get(f"/madfuse/{folder_}/mittelmann.html", "alice")[1])
         # a report made on the dashboard from the runs ticked there: any number of them

@@ -152,7 +152,7 @@ def describe(cols, i, machine):
             if linear.startswith("MA") and hsl != "none":
                 linear += f" (HSL {hsl})"
             if own:
-                linear = "its own LDLᵀ"
+                linear = "its own Cholesky" if "condensed" in config else "its own LDLᵀ"        # the condensed system is positive definite, the augmented one is not
             threads = m.get("blas_threads", "")
             device = (re.sub(r"^NVIDIA | Blackwell| Server Edition| Generation", "", m["gpu_name"]) if m.get("gpu_name") else
                       (f'{threads} thread{"" if threads == "1" else "s"} of ' if threads else "") + re.sub(r"\(R\)|\(TM\)| \d+-Core Processor", "", m["cpu_model"]) if m.get("cpu_model") else "")
