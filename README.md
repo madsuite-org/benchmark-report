@@ -22,7 +22,8 @@ which also defines the instances and the result format. This README is for worki
   report's summary, a page per set, profiles, the list of runs and reports. It rebuilds a page when
   its folder's `run.json` (or a report's `report.toml`) changes. Tests: `test/runtests.jl`.
 - `assets/`: the theme and the pages' script, with Bootstrap bundled, so the pages load nothing
-  from elsewhere.
+  from elsewhere. A reader may give a column a color of their own, at its legend entry: it is kept
+  in the browser, by the column's name (`data-col`).
 - `deploy/`: the deploy (below).
 
 Result files and uploads are untrusted input: the pages are shared by link.

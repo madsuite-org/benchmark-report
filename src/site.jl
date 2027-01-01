@@ -179,7 +179,7 @@ function profile_svg(io, title, sides, n, ratios)
             print(d, "L$(X(t)) $(Y((i - 1) / n))L$(X(t)) $(Y(i / n))")
         end
         print(d, "L$(w - right) $(Y(length(r) / n))")
-        print(io, "<path d=\"$(String(take!(d)))\" fill=\"none\" style=\"stroke:$(s.color)\" stroke-width=\"2\" stroke-linejoin=\"round\" stroke-linecap=\"round\"", is_reference(s) ? " stroke-dasharray=\"6 4\"" : "", "/>")
+        print(io, "<path d=\"$(String(take!(d)))\" fill=\"none\" style=\"stroke:$(s.color)\" stroke-width=\"2\" stroke-linejoin=\"round\" stroke-linecap=\"round\"", is_reference(s) ? " stroke-dasharray=\"6 4\"" : "", " data-col=\"", escape_html(s.label), "\"/>")
     end
     println(io, "</svg>")
     return
@@ -207,7 +207,8 @@ function set_titles!(sides, cand, base, code)
     end
     return
 end
-key(s) = "<span class=\"key\"><i style=\"background:$(s.color)\"></i>$(title(s.label))</span>"
+# `data-col`: the column's name, by which report.js keeps the reader's own color for it
+key(s) = "<span class=\"key\" data-col=\"$(escape_html(s.label))\"><i style=\"background:$(s.color)\"></i>$(title(s.label))</span>"
 
 function device_profile(io, set, device, sides, cand, base, wall)
     rows = [page_rows(s, cand, base, set, device, wall) for s in sides]
@@ -218,7 +219,7 @@ function device_profile(io, set, device, sides, cand, base, wall)
         return
     end
     n = length(reduce(intersect, [Set(keys(r)) for r in rows[kept]]))
-    println(io, "<p class=\"m\">Over the $n instances that all of them have a result for. A curve gives the share of them solved within a factor of the best.</p>")
+    println(io, "<p class=\"m\">Over the $n instances that all of them have a result for. A curve gives the share of them solved within a factor of the best. Click the line beside a name to change its color.</p>")
     println(io, "<p>", join([key(s) for s in sides[kept]]), "</p>")
     n > 0 || return
     println(io, "<div class=\"profiles\">")

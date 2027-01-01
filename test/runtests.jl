@@ -121,6 +121,15 @@ end
     @test drawn[1].color == BenchmarkReport.COLORS[1]
 end
 
+@testset "curves and legend entries carry their column's name, escaped" begin
+    side = BenchmarkReport.Side("\"><x> (CPU)", "var(--s1)", ("cpu", "default"), false)
+    name = "data-col=\"&quot;&gt;&lt;x&gt; (CPU)\""
+    @test occursin("<span class=\"key\" $name>", BenchmarkReport.key(side))
+    io = IOBuffer()
+    BenchmarkReport.profile_svg(io, "t", [side], 1, [[1.0]])
+    @test occursin("$name/></svg>", String(take!(io)))
+end
+
 @testset "a solve past its run's limit counts as stopped there" begin
     mktempdir() do root
         results, site = mkpath(joinpath(root, "results")), joinpath(root, "site")
