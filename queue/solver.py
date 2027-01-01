@@ -101,6 +101,9 @@ def machine_line(root, machine):
     m = meta(root, machine)
     runtime = f'ROCm {m["rocm_runtime"]}' if m.get("rocm_runtime") else f'CUDA {m.get("cuda_runtime", "")}'
     parts = [m.get("host", ""), m.get("cpu_model", ""), f'{m["gpu_name"]}, {runtime}' if m.get("gpu_name") else ""]
+    if m.get("device") == "cpu" and re.fullmatch(r"[1-9][0-9]{0,3}", m.get("threads", "")):
+        workers = m.get("workers", "")      # problems solved side by side share the memory, which their times show
+        parts.append(f'{m["threads"]} thread{"" if m["threads"] == "1" else "s"} a solve' + (f', {"one problem" if workers == "1" else workers + " problems"} at a time' if workers else ""))
     # the commit of the instances' own repository, where a run's problems have one
     if re.fullmatch(r"[0-9a-f]{8,40}", m.get("instances_commit", "")):
         parts.append(f'instances {m["instances_commit"][:8]}')
@@ -135,7 +138,7 @@ def logged_linear_solver(root, machine, config):
 def describe(cols, i, machine):
     """What a curve is of (Sungho): `(modeling system, solver, linear solver, device)`, each from the run's records, or ""."""
     label, root, config = cols.cols[i]
-    machines = list(cols.res[root]) if i in cols.refs else [machine]
+    machines = list(cols.res[root]) if i in cols.refs else [cols.machine_of(i, machine)]
     for r in roots_of(root):
         for at in machines:
             m = meta(r, at, config, cols.former.get(config, ()))
@@ -153,7 +156,7 @@ def describe(cols, i, machine):
                 linear += f" (HSL {hsl})"
             if own:
                 linear = "its own Cholesky" if "condensed" in config else "its own LDLᵀ"        # the condensed system is positive definite, the augmented one is not
-            threads = m.get("blas_threads", "")
+            threads = m.get("threads") or m.get("blas_threads", "")
             device = (re.sub(r"^NVIDIA | Blackwell| Server Edition| Generation", "", m["gpu_name"]) if m.get("gpu_name") else
                       (f'{threads} thread{"" if threads == "1" else "s"} of ' if threads else "") + re.sub(r"\(R\)|\(TM\)| \d+-Core Processor", "", m["cpu_model"]) if m.get("cpu_model") else "")
             version = f' {m["ipopt_version"]}' if config == "ipopt" and m.get("ipopt_version") and m["ipopt_version"] not in label else ""
@@ -200,6 +203,9 @@ def variant_of(config, base):
     return re.fullmatch(f"{name}(_[a-z0-9_]+)?", config) is not None
 
 
+ALL = "All_devices"     # in place of a machine's name, for one table over the machines of all columns
+
+
 class Columns:
     """The columns of a page: `(label, root, config)` each, a run's configuration, or that of several runs
     with a root for each, whose sets are then rows of one table (Sungho); the first is what the
@@ -211,9 +217,10 @@ class Columns:
     `kinds`: a word for each of `apart`. `refs`: configurations of a reference solver that ran on another machine:
     such a column stands beside the others on each of their machines, belongs to every group and has no ratio, and an
     instance whose numbers of variables or constraints differ in its run has no result there. `large`: the number of
-    nonzeros above which the instances have a profile of their own."""
+    nonzeros above which the instances have a profile of their own. `together`: where each column has results on one
+    machine, and not all on the same, they are one table, over all devices, instead of one for each machine."""
 
-    def __init__(self, cols, sets_order=(), apart=(), renamed={}, total=False, kinds=(), refs=(), large=0):
+    def __init__(self, cols, sets_order=(), apart=(), renamed={}, total=False, kinds=(), refs=(), large=0, together=False):
         self.total, self.kinds, self.large = total, kinds, large
         same = lambda config: renamed.get(config, config)
         self.former = {}
@@ -230,6 +237,11 @@ class Columns:
         self.machines = []
         for r in (self.res[root] for i, (_, root, _) in enumerate(self.cols) if i not in self.refs):
             self.machines += [m for m in r if m not in self.machines]
+        self.own = {}                       # of one table over all devices: each column's machine
+        if together and len(self.machines) > 1:
+            on = {i: [m for m, files in self.res[root].items() if any(c == config for _, c in files)] for i, (_, root, config) in enumerate(self.cols) if i not in self.refs}
+            if all(len(m) < 2 for m in on.values()):
+                self.own, self.machines = {i: m[0] for i, m in on.items() if m}, [ALL]
         found = {s for r in self.res.values() for files in r.values() for (s, _) in files}
         self.sets = sorted(found, key=lambda s: (sets_order.index(s) if s in sets_order else 99, s))
 
@@ -256,8 +268,12 @@ class Columns:
         """Which of `apart` column `i` is in, or -1."""
         return next((g for g, configs in enumerate(self.apart) if any(variant_of(self.cols[i][2], c) for c in configs)), -1)
 
+    def machine_of(self, i, machine):
+        """The machine of column `i` in the table of `machine`, which may be that of all devices."""
+        return self.own.get(i, "") if machine == ALL else machine
+
     def rows(self, machine, set_):
-        return [self.beside[i].get(set_) if i in self.refs else self.res[root].get(machine, {}).get((set_, config)) for i, (_, root, config) in enumerate(self.cols)]
+        return [self.beside[i].get(set_) if i in self.refs else self.res[root].get(self.machine_of(i, machine), {}).get((set_, config)) for i, (_, root, config) in enumerate(self.cols)]
 
     def common(self, machine, set_):
         """The instances every column with results for the set has a row for (strict intersection)."""
@@ -329,7 +345,10 @@ def lines_of(cols, part):
         color, dashes = next((v for name, v in LINES.items() if config.startswith(name)), (COLORS[k % len(COLORS)], ("",)))
         mine = taken.setdefault(color, [])
         first = dashes[min("condensed" in config, len(dashes) - 1)]
-        dash = first if first not in mine else next((d for d in dashes[2:] if d not in mine), first)
+        dash = first if first not in mine else next((d for d in dashes[2:] if d not in mine), None)
+        if dash is None:            # more columns of one solver than it has dashes, as on many devices: a color of its own
+            color, dash = next((c for c in COLORS if c not in taken), COLORS[k % len(COLORS)]), first
+            mine = taken.setdefault(color, [])
         mine.append(dash)
         out[i] = (color, dash)
     return out
@@ -495,7 +514,10 @@ def summary_page(cols):
         if all(all(p is None for p in cols.rows(machine, s)) for s in cols.sets):
             continue
         out.append(f'<h2>{e(machine.replace("_", " "))}</h2>')
-        lines = sorted({machine_line(r, machine) for i, (_, root, _) in enumerate(cols.cols) if i not in cols.refs for r in roots_of(root)} - {""})
+        if machine == ALL:
+            lines = [f"{label}: {x}" for i, (label, root, _) in enumerate(cols.cols) if i not in cols.refs for x in sorted({machine_line(r, cols.machine_of(i, machine)) for r in roots_of(root)} - {""})]
+        else:
+            lines = sorted({machine_line(r, machine) for i, (_, root, _) in enumerate(cols.cols) if i not in cols.refs for r in roots_of(root)} - {""})
         lines += [f"{cols.cols[i][0]}: {x}" for i in cols.refs for x in reference_lines(cols, i)]
         if lines:
             out.append('<p class="m">' + "<br>".join(e(x) for x in lines) + "</p>")

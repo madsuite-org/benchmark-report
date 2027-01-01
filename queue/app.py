@@ -165,8 +165,8 @@ class Side:
     `host`: the name of a site of its own, an introduction at /, the documentation at /docs/ and the coverage at /coverage/; `open`: which of
     them (`site`, `docs`, `coverage`) anyone may read, the rest being for those who may read the package."""
 
-    def __init__(self, key, name, repo, harness, default, sets, known, prefix, pages, configs, about="", devices=("cpu", "cuda"), private=False, apart=(), renamed={}, former="", default_config="default", systems=None, remark="", refs=(), large=0, host="", open=(), total=False, kinds=()):
-        self.total, self.kinds, self.refs, self.large = total, kinds, refs, large
+    def __init__(self, key, name, repo, harness, default, sets, known, prefix, pages, configs, about="", devices=("cpu", "cuda"), private=False, apart=(), renamed={}, former="", default_config="default", systems=None, remark="", refs=(), large=0, host="", open=(), total=False, kinds=(), together=False):
+        self.total, self.kinds, self.refs, self.large, self.together = total, kinds, refs, large, together
         self.host, self.open = host, open
         self.devices, self.private, self.apart, self.renamed = devices, private, apart, renamed
         self.former, self.default_config, self.systems, self.remark = former, default_config, systems, remark
@@ -192,7 +192,7 @@ SIDES = {
                              "madnlp_condensed_preset": "madnlp_condensed"},
                     former="madsuite-org/MadFuse.jl", default_config="madfuse_condensed",
                     systems={"condensed": "madfuse_condensed", "augmented": "madfuse_shifted"},
-                    host="madfuse.madsuite.org", total=True, kinds=("condensed", "shifted"), refs=("ipopt",), large=1 << 18,
+                    host="madfuse.madsuite.org", total=True, kinds=("condensed", "shifted"), refs=("ipopt",), large=1 << 18, together=True,
                     remark="In the condensed columns, both solvers use the augmented system for a model with long constraint rows."),
 }
 
@@ -2949,7 +2949,7 @@ def side_columns(side, runs, root_of, own=False):
             seen.add(side.renamed.get(config, config))
             name = CONFIG_LABELS.get(config, (side.name if own else label) + (config_suffix(side, config) if several else ""))
             cols.append((name, root_of(j), config))
-    return solverpages.Columns(cols, tuple(side.sets.split(",")), side.apart, renamed, side.total, side.kinds, side.refs, side.large)
+    return solverpages.Columns(cols, tuple(side.sets.split(",")), side.apart, renamed, side.total, side.kinds, side.refs, side.large, side.together and not own)
 
 
 def side_commit(side, j):

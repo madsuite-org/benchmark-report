@@ -1453,6 +1453,35 @@ class TestServer(Base):
         code, made = self.call_api("POST", "/queue/api/reports", {"title": "t", "project": "madfuse", "runs": [{"job": job["id"], "config": "madfuse_condensed", "label": "main"}]}, token="tok-alice")
         self.assertEqual(code, 201, made); self.assertIn("<td>9.25</td>", self.get(f"/madfuse/report-{made['id']}/", "alice")[1])
 
+    def test_one_table_over_devices(self):
+        """A report whose columns ran on different machines has one table of them; MadFuse's only, and not if a column has two machines."""
+        def run(name, machines, config, t, **meta):
+            root = os.path.join(self.dir, name)
+            for m in machines:
+                os.makedirs(os.path.join(root, m)); base = os.path.join(root, m, f"cops_{config}.csv")
+                open(base, "w").write("case,status,iters,nvar,ncon,nnzj,nnzh,obj,primal_feas,t_total\n" + "".join(f"{c},1,9,2,1,3,3,1.0,1e-9,{t}\n" for c in "ab"))
+                open(base + ".meta.toml", "w").write("".join(f"{k} = {json.dumps(v)}\n" for k, v in meta.items()))
+            return root
+        cpu = run("c", ["CPU_A"], "custom-1", 20.0, device="cpu", cpu_model="CPU A", threads=1, workers=16, host="n1")
+        gpu = run("g", ["GPU_B"], "madfuse_shifted", 5.0, device="cuda", cpu_model="CPU B", gpu_name="GPU B", cuda_runtime="12.9", workers=1, host="n2")
+        two = run("t", ["GPU_B", "GPU_C"], "madfuse_shifted", 5.0, device="cuda", gpu_name="GPU B", host="n3")
+        page = lambda roots, together=True: app.solverpages.summary_page(made(roots, together))
+        made = lambda roots, together=True: app.solverpages.Columns(roots, (), app.SIDES["madfuse"].apart, {"custom-1": "madfuse_shifted_1"}, True, ("condensed", "shifted"), (), 1 << 18, together)
+        both = [("1 thread", cpu, "custom-1"), ("GPU", gpu, "madfuse_shifted")]
+        one = page(both)
+        self.assertEqual(one.count('<table class="table table-sm summary">'), 1); self.assertEqual(one.count("<h2>"), 1)
+        for text in ("<h2>All devices</h2>", "1 thread: n1, CPU A, 1 thread a solve, 16 problems at a time", "GPU: n2, CPU B, GPU B, CUDA 12.9", "<td>20.00</td><td>1.00</td>", "<td>5.00</td><td>0.25</td>", "1 thread of CPU A"):
+            self.assertIn(text, one)
+        self.assertEqual(page(both, False).count("<h2>"), 2)                            # other packages: a table for each machine
+        self.assertEqual(made([both[0], ("T", two, "madfuse_shifted")]).machines, ["CPU_A", "GPU_B", "GPU_C"])
+        self.assertIn(">1 thread<", app.solverpages.set_page(made(both), "cops"))
+        self.assertIn("\n4.0,1.000000,1.000000", app.solverpages.profile_file(made(both), "profiles/All_devices/all/time-all.csv"))
+        self.assertIsNone(app.solverpages.profile_file(made(both), "profiles/CPU_A/all/time-all.csv"))
+        self.assertEqual(made([both[1], ("new", os.path.join(self.dir, "none"), "madfuse_shifted")]).machines, ["GPU_B"])
+        many = made([(f"c{i}", gpu, "madfuse_shifted") for i in range(6)])
+        self.assertEqual(len(set(app.solverpages.lines_of(many, list(range(6))).values())), 6)      # each curve can be told apart
+        self.assertTrue(app.SIDES["madfuse"].together); self.assertFalse(app.SIDES["madipm"].together)
+
     def test_madfuse_jobs_and_pages(self):
         """MadFuse's benchmark: on GPUs alone, several configurations of the solver with MadNLP beside them,
         refusals marked and not tried again, and nothing but the name where anyone may read."""
@@ -1683,7 +1712,7 @@ class TestServer(Base):
         code, mixed = report([{"job": own["id"], "label": "opts"}, {"job": new["id"], "config": "madnlp_shifted", "label": "ref"}, {"job": new["id"], "config": "madnlp_condensed", "label": "cond"}])
         self.assertEqual(code, 201, mixed)
         self.assertEqual([re.findall(r">(opts|ref|cond)[^<]*</th>", t) for t in self.get(f"/madfuse/report-{mixed['id']}/", "alice")[1].replace('<table class="table table-sm curves"', "").split("<table")[1:]], [["opts", "ref", "cond"]])
-        # a run on another card, in a report: under that card's own heading
+        # a run on another card, in a report: beside the others, its card named under the heading
         code, amd = post({"config": "madfuse_condensed", "sets": "mittelmann", "devices": "amdgpu"}); self.assertEqual(code, 201, amd)
         j_ = next(x for x in self.q.data["jobs"] if x["id"] == amd["id"]); self.assertEqual(j_["devices"], "amdgpu")
         body = self.make_tar({"R/mittelmann_madfuse_condensed.csv": files["G/mittelmann_madfuse_condensed.csv"],
@@ -1699,8 +1728,8 @@ class TestServer(Base):
         code, mixed = report([{"job": new["id"], "config": "madfuse_condensed", "label": "x"}, {"job": amd["id"], "config": "madfuse_condensed", "label": "y"}]); self.assertEqual(code, 201, mixed)
         page = self.get(f"/madfuse/report-{mixed['id']}/", "alice")[1]
         self.assertIn("both solvers use the augmented system", page)
-        self.assertIn("Card, ROCm 6.0, instances 01234567</p>", page); self.assertNotIn("CUDA", page.split("<h2>R</h2>")[1])
-        self.assertEqual([re.findall(r">(x|y)</th>", t) for t in page.split("<h2>")[1:3]], [["x"], ["y"]])
+        self.assertRegex(page, r"y: [^<]*Card, ROCm 6\.0, instances 01234567"); self.assertNotRegex(page, r"y: [^<]*CUDA")
+        self.assertEqual([re.findall(r">(x|y)</th>", t) for t in page.split("<h2>")[1:2]], [["x", "y"]])
         self.assertIn("AMD GPU", app.job_details(self.cfg, j_))
         # a run of a single configuration shares a column too
         code, single = post({"config": "madfuse_condensed", "sets": "mittelmann"}); self.assertEqual(code, 201, single)
