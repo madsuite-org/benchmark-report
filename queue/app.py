@@ -1714,6 +1714,9 @@ def record_unfinished(cfg, j):
                 head = f.readline().strip()
         except OSError:
             continue
+        with open(path) as f:       # a claim can name another device than the results: a row that is there stays
+            if any(line.split(",", 1)[0] == case for line in f):
+                continue
         cols = head.split(",")
         zero = {"iters", "nvar", "ncon", "nnzj", "nnzh", "bt_n"}
         row = [case, "-100"] + ["0" if c in zero or c.startswith("n_") else "NaN" for c in cols[2:]]
@@ -3437,6 +3440,7 @@ def handler(cfg, q):
                 if j["state"] != "running":
                     return reply(200, {"cancel": True})
                 q.seen(j, node)
+                device = j["devices"] if j.get("devices") in DEVICES else device
                 found = next_retry(cfg, q, j, node, device)
                 return reply(200, {"cancel": False, **(found or {})})
             if what == "claim":
@@ -3445,6 +3449,7 @@ def handler(cfg, q):
                 except ValueError:
                     return reply(400, {"error": "The body is not JSON."})
                 node, device, set_name, case = (str(data.get(k, "")) for k in ("node", "device", "set", "case"))
+                device = j["devices"] if j.get("devices") in DEVICES else device        # of a job on one device, whatever its node says
                 configs = [str(c) for c in data.get("configs", []) if isinstance(c, str)]
                 if not (re.fullmatch(r"[A-Za-z0-9_-]{1,40}", node) and device in DEVICES and re.fullmatch(solverpages.SET_NAME, set_name)
                         and re.fullmatch(r"[A-Za-z0-9_.+-]{1,100}", case) and all(re.fullmatch(r"[A-Za-z0-9_.+-]{1,100}", c) for c in configs)):

@@ -1789,6 +1789,18 @@ class TestServer(Base):
         rows = open(os.path.join(root, "G", "acopf_default.csv")).read().splitlines()
         self.assertIn("z,-100,0,0,NaN", rows)
         self.assertEqual(len(rows), 4)
+        # a node that names another device than its job's: the claims are of the job's, and no row it sent is replaced, also
+        # with claims from before
+        code, other = self.call_api("POST", "/queue/api/jobs", {"external": True, "master": True, "devices": "cpu"}, token="tok-alice")
+        j3 = next(x for x in self.q.data["jobs"] if x["id"] == other["id"]); auth = {"Authorization": "Bearer " + other["token"]}
+        raw = json.dumps({"node": "d", "device": "cuda", "set": "acopf", "case": "x", "configs": ["default"]}).encode()
+        self.assertEqual(json.loads(self.request("POST", f"/queue/api/jobs/{other['id']}/claim", raw, auth | {"Content-Length": str(len(raw))})[2])["todo"], ["default"])
+        self.assertEqual(j3["claimed"], {"cpu/acopf/x": "d"}); j3["claimed"]["cuda/acopf/w"] = "d"
+        send3 = lambda csv, state: self.request("POST", f"/queue/api/jobs/{other['id']}/files?node=d&state={state}&host=hd", csv, auth | {"Content-Length": str(len(csv))})
+        send3(self.make_tar({"G/acopf_default.csv": head + "x,1,5,9,1.0\nw,1,5,9,1.0\n", "G/acopf_default.csv.meta.toml": 'device = "cpu"\n'}), "running")
+        send3(self.make_tar({"G/acopf_default.csv.meta.toml": 'device = "cpu"\n'}), "finished")
+        self.assertEqual(j3["state"], "finished")
+        self.assertEqual(open(os.path.join(self.cfg.uploads, app.folder(j3), "G", "acopf_default.csv")).read().splitlines()[1:], ["x,1,5,9,1.0", "w,1,5,9,1.0"])
         # a cancelled job leaves no node working
         code, job2 = self.call_api("POST", "/queue/api/jobs", {"external": True, "master": True, "devices": "cuda"}, token="tok-alice")
         j2 = next(x for x in self.q.data["jobs"] if x["id"] == job2["id"])
