@@ -1480,6 +1480,7 @@ class TestServer(Base):
         self.assertEqual(made([both[1], ("new", os.path.join(self.dir, "none"), "madfuse_shifted")]).machines, ["GPU_B"])
         many = made([(f"c{i}", gpu, "madfuse_shifted") for i in range(6)])
         self.assertEqual(len(set(app.solverpages.lines_of(many, list(range(6))).values())), 6)      # each curve can be told apart
+        self.assertFalse({c for c, _ in app.solverpages.lines_of(many, list(range(6))).values()} & {"var(--s1)", "var(--s2)", "var(--s6)"})     # the blue, orange and green of the solvers
         self.assertTrue(app.SIDES["madfuse"].together); self.assertFalse(app.SIDES["madipm"].together)
 
     def test_madfuse_jobs_and_pages(self):

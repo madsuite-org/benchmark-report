@@ -336,6 +336,8 @@ COLORS = [f"var(--s{i})" for i in (1, 2, 3, 4, 8, 6, 7, 5)]
 # column on the augmented system, on the condensed one, and of further columns of it
 LINES = {"madfuse": ("#2a78d6", ("", "10 4", "5 3", "14 3 5 3")), "madnlp": ("#d4541a", ("2.5 3.5", "10 3 2.5 3", "6 2 2 2", "2 6")), "ipopt": ("#2e8b3d", ("1.5 3 7 3",))}
 
+MORE = [f"var(--s{i})" for i in (4, 5, 7, 3, 8)]        # for further columns of one solver: those of the palette that look like none of LINES
+
 
 def lines_of(cols, part):
     """`{column: (color, dash)}` of the curves of columns `part`."""
@@ -347,7 +349,7 @@ def lines_of(cols, part):
         first = dashes[min("condensed" in config, len(dashes) - 1)]
         dash = first if first not in mine else next((d for d in dashes[2:] if d not in mine), None)
         if dash is None:            # more columns of one solver than it has dashes, as on many devices: a color of its own
-            color, dash = next((c for c in COLORS if c not in taken), COLORS[k % len(COLORS)]), first
+            color, dash = next(((c, d) for d in dashes for c in MORE if d not in taken.get(c, ())), (MORE[0], first))
             mine = taken.setdefault(color, [])
         mine.append(dash)
         out[i] = (color, dash)
